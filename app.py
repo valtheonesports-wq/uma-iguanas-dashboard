@@ -398,10 +398,19 @@ elif seccion.startswith("4"):
                                         marker_color=AMBAR), row=1, col=2)
     diagnosticos.update_layout(title="Diagnóstico visual de la regresión", showlegend=False, height=390)
     st.plotly_chart(estilo(diagnosticos), width="stretch")
+    p_residuos = "<0.001" if normalidad_residuos.pvalue < .001 else f"{normalidad_residuos.pvalue:.3f}"
+    if normalidad_residuos.pvalue < .05:
+        lectura_normalidad = (
+            "Shapiro–Wilk detecta evidencia contra la normalidad de los residuos (α=0.05); "
+            "por ello, interpreta con cautela el IC y el valor p de la pendiente."
+        )
+    else:
+        lectura_normalidad = "Shapiro–Wilk no detecta evidencia contra la normalidad de los residuos (α=0.05)."
     st.write(
-        f"Shapiro–Wilk sobre residuos: p={normalidad_residuos.pvalue:.3f}. "
+        f"Shapiro–Wilk sobre residuos: p={p_residuos}. {lectura_normalidad} "
         "En el gráfico de residuos, busca una nube alrededor de cero sin curva ni cambio marcado de amplitud; "
         "el histograma ayuda a revisar si los residuos son aproximadamente simétricos. "
+        "La independencia también depende del diseño y no queda demostrada por estas gráficas. "
         "Estas comprobaciones son diagnósticos, no demuestran que se cumplan los supuestos."
     )
     st.markdown("<div class='callout'><b>Limitaciones:</b> correlación no implica causalidad. En un reptil ectotermo, humedad, disponibilidad de alimento, parásitos, estado reproductivo y manejo también pueden influir en la actividad. La simulación sirve para enseñar el método, no para prescribir acciones clínicas.</div>", unsafe_allow_html=True)
