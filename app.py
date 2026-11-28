@@ -1,0 +1,446 @@
+"""Dashboard educativo de monitoreo sintético de iguanas para una UMA."""
+
+from __future__ import annotations
+
+import math
+
+import duckdb
+import numpy as np
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import streamlit as st
+from scipy import stats
+from sklearn.cluster import KMeans
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import silhouette_score
+from sklearn.preprocessing import StandardScaler
+
+
+st.set_page_config(page_title="UMA Iguanas | Analítica", page_icon="🌿", layout="wide")
+
+VERDE = "#164E3B"
+VERDE_MEDIO = "#2D7458"
+AMBAR = "#D49432"
+TIERRA = "#9B6243"
+FONDO = "#F4F6F1"
+PALETA = [VERDE_MEDIO, AMBAR, TIERRA]
+PERFILES = {
+    0: "Juveniles en Crecimiento",
+    1: "Subadultos en Transición",
+    2: "Adultos Reproductores (Pie de Cría)",
+}
+ACCIONES = {
+    "Juveniles en Crecimiento": "Dieta enriquecida en calcio y proteína; recinto protegido contra depredadores.",
+    "Subadultos en Transición": "Aclimatación, marcaje anonimizado y liberación controlada en zona de amortiguamiento.",
+    "Adultos Reproductores (Pie de Cría)": "Resguardo prioritario en área de anidación y monitoreo veterinario reproductivo.",
+}
+VARIABLES = ["longitud_cm", "peso_gramos", "horas_asoleamiento", "indice_actividad"]
+UNIDADES = {"longitud_cm": "cm LHC", "peso_gramos": "g", "horas_asoleamiento": "h/día", "indice_actividad": "puntos (0–100)"}
+ETIQUETAS = {
+    "longitud_cm": "Longitud hocico-cloaca (cm)",
+    "peso_gramos": "Peso corporal (g)",
+    "horas_asoleamiento": "Asoleamiento (h/día)",
+    "indice_actividad": "Índice de actividad",
+}
+
+
+@st.cache_data(show_spinner="Generando 240 registros sintéticos en DuckDB…")
+def generar_datos() -> pd.DataFrame:
+    """Genera tres perfiles balanceados con problemas de calidad intencionales."""
+    con = duckdb.connect(database=":memory:")
+    con.execute("SELECT setseed(0.42)")
+    con.execute("""
+        CREATE TABLE biometria AS
+        WITH base AS (
+            SELECT i,
+                   CASE WHEN i < 80 THEN 0 WHEN i < 160 THEN 1 ELSE 2 END AS perfil,
+                   random() AS r_long, random() AS r_peso,
+                   random() AS r_temp, random() AS r_sol,
+                   random() AS r_ruido, random() AS r_null_peso,
+                   random() AS r_null_sol
+            FROM range(240) AS t(i)
+        ), valores AS (
+            SELECT i, perfil,
+                CASE perfil
+                    WHEN 0 THEN 12 + 10*r_long
+                    WHEN 1 THEN 28 + 10*r_long
+                    ELSE 45 + 11*r_long
+                END AS longitud_base,
+                CASE perfil
+                    WHEN 0 THEN 150 + 300*r_peso
+                    WHEN 1 THEN 950 + 700*r_peso
+                    ELSE 2500 + 1300*r_peso
+                END AS peso_base,
+                CASE WHEN r_temp < 0.5 THEN 'Secas' ELSE 'Lluvias' END AS temporada,
+                LEAST(7.5, GREATEST(1.5,
+                    2.8 + 3.2*r_sol + CASE WHEN r_temp < 0.5 THEN 0.45 ELSE 0 END)) AS sol_base,
+                r_ruido, r_null_peso, r_null_sol
+            FROM base
+        )
+        SELECT i, perfil,
+            ROUND(CASE
+                WHEN i IN (9, 51, 104, 187, 229) THEN 140
+                ELSE longitud_base END, 2) AS longitud_cm,
+            CASE
+                WHEN i IN (23, 77, 132, 176, 214) THEN 12000
+                WHEN r_null_peso < 0.06 THEN NULL
+                ELSE ROUND(peso_base, 1)
+            END AS peso_gramos,
+            temporada,
+            CASE WHEN r_null_sol < 0.06 THEN NULL ELSE ROUND(sol_base, 2) END AS horas_asoleamiento,
+            LEAST(100, GREATEST(0, ROUND(10 + 10*sol_base + 18*r_ruido, 1))) AS indice_actividad
+        FROM valores
+    """)
+    datos = con.execute("""
+        SELECT printf('IGU-%03d', i + 1) AS ejemplar_id, temporada,
+               longitud_cm, peso_gramos, horas_asoleamiento, indice_actividad
+        FROM biometria ORDER BY i
+    """).df()
+    con.close()
+    return datos
+
+
+@st.cache_data(show_spinner="Preparando datos con reglas robustas…")
+def limpiar_datos(datos: pd.DataFrame) -> tuple[pd.DataFrame, dict[str, dict[str, float]]]:
+    """Imputa con mediana, limita por Tukey y estandariza usando DuckDB + sklearn."""
+    con = duckdb.connect(database=":memory:")
+    con.register("datos_entrada", datos)
+    trabajo = con.execute("SELECT * FROM datos_entrada").df()
+    limites: dict[str, dict[str, float]] = {}
+    for columna in ("longitud_cm", "peso_gramos", "horas_asoleamiento"):
+        mediana, q1, q3 = con.execute(
+            f"SELECT median({columna}), quantile_cont({columna}, 0.25), quantile_cont({columna}, 0.75) FROM datos_entrada"
+        ).fetchone()
+        iqr = q3 - q1
+        limites[columna] = {"mediana": float(mediana), "inferior": float(q1 - 1.5 * iqr), "superior": float(q3 + 1.5 * iqr)}
+        trabajo[columna] = trabajo[columna].fillna(mediana).clip(q1 - 1.5 * iqr, q3 + 1.5 * iqr)
+    escalador = StandardScaler()
+    trabajo[["longitud_z", "peso_z"]] = escalador.fit_transform(trabajo[["longitud_cm", "peso_gramos"]])
+    con.close()
+    return trabajo, limites
+
+
+@st.cache_data(show_spinner="Calculando evaluación de clústeres…")
+def evaluar_clusters(datos: pd.DataFrame) -> pd.DataFrame:
+    """Compara k=2…6 con el coeficiente de silueta."""
+    X = datos[["longitud_cm", "peso_gramos"]].to_numpy()
+    scaler = StandardScaler().fit(X)
+    Xz = scaler.transform(X)
+    filas = []
+    for k in range(2, 7):
+        modelo = KMeans(n_clusters=k, random_state=42, n_init=20)
+        etiquetas = modelo.fit_predict(Xz)
+        filas.append({"k": k, "silueta": silhouette_score(Xz, etiquetas)})
+    return pd.DataFrame(filas)
+
+
+def estilo(fig: go.Figure) -> go.Figure:
+    fig.update_layout(
+        paper_bgcolor="white", plot_bgcolor="white", font_color="#26352E",
+        margin=dict(l=18, r=18, t=46, b=20), legend_title_text="",
+    )
+    fig.update_xaxes(showgrid=False, linecolor="#DDE4DB")
+    fig.update_yaxes(gridcolor="#E8EDE7", zerolinecolor="#DDE4DB")
+    return fig
+
+
+def tabla_descriptiva() -> pd.DataFrame:
+    filas = [
+        ("ejemplar_id", "Texto", "—", "Identificador anonimizado"),
+        ("temporada", "Categórico", "—", "Factor ambiental"),
+        ("longitud_cm", "Numérico continuo", "cm LHC", "Biometría / segmentación"),
+        ("peso_gramos", "Numérico continuo", "g", "Biometría / segmentación"),
+        ("horas_asoleamiento", "Numérico continuo", "h/día", "Exposición ambiental"),
+        ("indice_actividad", "Numérico continuo", "0–100", "Respuesta conductual"),
+    ]
+    return pd.DataFrame(filas, columns=["Variable", "Tipo", "Unidad", "Rol analítico"])
+
+
+datos = generar_datos()
+datos_limpios, limites_tukey = limpiar_datos(datos)
+
+st.markdown(f"""
+<style>
+.stApp {{ background: {FONDO}; }}
+[data-testid="stSidebar"] {{ background: #E7EEE6; }}
+h1, h2, h3 {{ color: {VERDE}; }}
+.hero {{ background: linear-gradient(110deg, {VERDE}, #28644B); padding: 1.15rem 1.4rem;
+border-radius: 14px; color: white; margin-bottom: 1rem; }}
+.hero p {{ color: #E8F0E9; margin-bottom: 0; }}
+.callout {{ background: #FFF8E9; border-left: 5px solid {AMBAR}; padding: 1rem 1.2rem;
+border-radius: 8px; margin: .6rem 0 1rem 0; }}
+</style>
+""", unsafe_allow_html=True)
+
+st.markdown("<div class='hero'><h1>🌿 UMA Iguanas | Decisiones basadas en datos</h1><p>Exploración biométrica y conductual para orientar cuidados, dietas y planes de liberación.</p></div>", unsafe_allow_html=True)
+
+with st.sidebar:
+    st.title("Navegación")
+    seccion = st.radio("Módulos", [
+        "1 · Situación, datos y ética", "2 · Estadística exploratoria", "3 · Preparación y limpieza",
+        "4 · Análisis inferencial", "5 · Segmentación K-Means", "6 · Recomendaciones ejecutivas",
+    ])
+    st.divider()
+    st.subheader("Filtros interactivos")
+    temporada_filtro = st.multiselect("Temporada", ["Secas", "Lluvias"], default=["Secas", "Lluvias"])
+    variable = st.selectbox("Variable para explorar", VARIABLES, format_func=lambda x: ETIQUETAS[x])
+    k_seleccionado = st.slider("k para comparar clústeres", 2, 6, 3)
+    st.caption("Los datos se generan de forma sintética; no corresponden a ejemplares reales.")
+
+filtrados = datos[datos.temporada.isin(temporada_filtro)]
+
+
+if seccion.startswith("1"):
+    st.header("1. Situación, datos y ética")
+    st.markdown("""
+    **Situación.** Una Unidad de Manejo para la Conservación de la Vida Silvestre (UMA) protege y repuebla iguana verde e iguana negra. La toma de decisiones requiere entender el desarrollo corporal y la actividad cotidiana.
+
+    **Pregunta de decisión.** ¿Cómo clasificar automáticamente a los ejemplares según su desarrollo biométrico y qué factores ambientales (temporada y horas de asoleamiento) influyen en su actividad diaria para asignar dietas, cuidados veterinarios y planes de liberación?
+    """)
+    a, b, c = st.columns(3)
+    a.metric("Registros sintéticos", f"{len(datos):,}")
+    b.metric("Perfiles latentes", "3 × 80")
+    c.metric("Temporadas", "Secas y Lluvias")
+    st.subheader("Diccionario de datos")
+    st.dataframe(tabla_descriptiva(), width="stretch", hide_index=True)
+    st.subheader("Vista previa de los datos crudos")
+    st.dataframe(datos.head(12), width="stretch", hide_index=True)
+    st.markdown("""
+    <div class="callout"><b>Protocolo ético y privacidad en fauna silvestre</b><br>
+    Este ejercicio utiliza datos sintéticos y no incluye coordenadas GPS exactas de nidos ni zonas de liberación. En un registro real, esa omisión reduce riesgos de saqueo y tráfico ilegal de especies protegidas conforme al marco aplicable, incluida la NOM-059-SEMARNAT. Los IDs de ejemplares están anonimizados; cualquier identificador de técnicos de campo también debe anonimizarse antes de analizar o compartir bitácoras. Las variables seleccionadas responden directamente a la decisión: talla y peso aproximan desarrollo, mientras temporada, asoleamiento y actividad permiten explorar patrones de manejo.</div>
+    """, unsafe_allow_html=True)
+
+elif seccion.startswith("2"):
+    st.header("2. Estadística descriptiva y exploratoria")
+    if filtrados.empty:
+        st.warning("Selecciona al menos una temporada en la barra lateral para ver el análisis.")
+        st.stop()
+    st.caption(f"Exploración de {len(filtrados)} registros según los filtros de temporada de la barra lateral.")
+    num = filtrados[VARIABLES]
+    resumen = num.agg(["mean", "median", "std", "min", "max"]).T
+    resumen["rango"] = resumen["max"] - resumen["min"]
+    resumen.index = [ETIQUETAS[i] for i in resumen.index]
+    st.subheader("Resumen numérico dinámico")
+    st.dataframe(resumen.round(2), width="stretch")
+    izquierda, derecha = st.columns(2)
+    with izquierda:
+        fig = px.histogram(filtrados, x=variable, color="temporada", marginal="rug", nbins=28,
+                           color_discrete_sequence=[VERDE_MEDIO, AMBAR], title=f"Distribución: {ETIQUETAS[variable]}")
+        st.plotly_chart(estilo(fig), width="stretch")
+    with derecha:
+        fig = px.box(filtrados, y=variable, x="temporada", color="temporada", points="outliers",
+                     color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Boxplot por temporada")
+        st.plotly_chart(estilo(fig), width="stretch")
+    serie = filtrados[variable].dropna()
+    q1, q3 = serie.quantile(.25), serie.quantile(.75)
+    iqr = q3 - q1
+    atipicos = filtrados[(filtrados[variable] < q1 - 1.5*iqr) | (filtrados[variable] > q3 + 1.5*iqr)]
+    st.subheader("Anomalías detectadas: regla de Tukey")
+    st.write(f"Límites: **{q1-1.5*iqr:.2f}** a **{q3+1.5*iqr:.2f}** {UNIDADES[variable]} · **{len(atipicos)}** registros atípicos.")
+    if not atipicos.empty:
+        st.dataframe(atipicos[["ejemplar_id", "temporada", variable]], width="stretch", hide_index=True)
+    st.caption("Los valores extremos simulados representan posibles errores de báscula o captura de campo; conviene verificar el registro con bitácora antes de tomar decisiones individuales.")
+    st.subheader("Comparación Secas vs. Lluvias")
+    comparacion = datos.groupby("temporada")[VARIABLES].agg(["mean", "median", "count"])
+    st.dataframe(comparacion.round(2), width="stretch")
+    fig = px.box(datos, x="temporada", y="indice_actividad", color="temporada", points="all",
+                 color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Actividad por temporada")
+    st.plotly_chart(estilo(fig), width="stretch")
+    medias = datos.groupby("temporada").indice_actividad.mean()
+    mayor = medias.idxmax()
+    st.info(f"Acción sugerida: la actividad media simulada es mayor en **{mayor}** ({medias[mayor]:.1f}). Ajustar observaciones y horarios de alimentación a ese patrón estacional, validándolo con datos de campo.")
+
+elif seccion.startswith("3"):
+    st.header("3. Preparación y limpieza de datos")
+    st.markdown("1. **Imputación por mediana:** resiste valores extremos y conserva registros con pesaje o sensor faltante.  2. **Capping Tukey:** limita extremos plausibles de error sin eliminar observaciones biológicas.  3. **Z-score:** pone cm y gramos en escalas comparables para distancias euclidianas.")
+    filas = []
+    for col in ["longitud_cm", "peso_gramos", "horas_asoleamiento"]:
+        antes, despues = datos[col], datos_limpios[col]
+        filas.append({"Variable": ETIQUETAS[col], "Nulos antes": int(antes.isna().sum()), "Nulos después": int(despues.isna().sum()),
+                      "Media antes": antes.mean(), "Media después": despues.mean(), "DE antes": antes.std(), "DE después": despues.std(),
+                      "Máx. antes": antes.max(), "Máx. después": despues.max()})
+    comparativa = pd.DataFrame(filas)
+    st.subheader("Comparativa antes vs. después")
+    st.dataframe(comparativa.round(2), width="stretch", hide_index=True)
+    # Cada panel usa una estadística distinta; así se ven los cambios en media,
+    # dispersión y máximo sin mezclar escalas entre cm, gramos y horas.
+    fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Máximo"])
+    stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Máximo", "max")]
+    cols_bio = ["longitud_cm", "peso_gramos", "horas_asoleamiento"]
+    for col, color in zip(cols_bio, [VERDE_MEDIO, AMBAR, TIERRA]):
+        for panel, (nombre, metrica) in enumerate(stats_plot, start=1):
+            antes_val = getattr(datos[col], metrica)()
+            despues_val = getattr(datos_limpios[col], metrica)()
+            fig.add_trace(go.Bar(name=f"{ETIQUETAS[col]} · antes", x=["Antes"], y=[antes_val],
+                                 marker_color=color, opacity=.48, showlegend=(panel == 1)), row=1, col=panel)
+            fig.add_trace(go.Bar(name=f"{ETIQUETAS[col]} · después", x=["Después"], y=[despues_val],
+                                 marker_color=color, showlegend=(panel == 1)), row=1, col=panel)
+    fig.update_layout(barmode="group", title="Cambios tras imputación, capping y estandarización", height=430)
+    st.plotly_chart(estilo(fig), width="stretch")
+    st.write("Límites Tukey aplicados:", pd.DataFrame(limites_tukey).T.round(2))
+    st.caption("`longitud_z` y `peso_z` en la tabla preparada son las variables estandarizadas; las columnas biométricas conservan unidades originales tras imputación y capping.")
+    with st.expander("Ver datos preparados"):
+        st.dataframe(datos_limpios, width="stretch", hide_index=True)
+
+elif seccion.startswith("4"):
+    st.header("4. Análisis inferencial")
+    st.subheader("Prueba t de dos muestras independientes")
+    actividad = [datos.loc[datos.temporada.eq(t), "indice_actividad"].dropna().to_numpy() for t in ("Secas", "Lluvias")]
+    t_sec, t_lluv = actividad
+    stat_sec = stats.shapiro(t_sec)
+    stat_lluv = stats.shapiro(t_lluv)
+    levene = stats.levene(t_sec, t_lluv, center="median")
+    equal_var = bool(levene.pvalue >= .05)
+    resultado = stats.ttest_ind(t_sec, t_lluv, equal_var=equal_var)
+    diferencia = float(t_sec.mean() - t_lluv.mean())
+    if equal_var:
+        gl = len(t_sec) + len(t_lluv) - 2
+        var_agrupada = ((len(t_sec)-1)*t_sec.var(ddof=1) + (len(t_lluv)-1)*t_lluv.var(ddof=1)) / gl
+        se = math.sqrt(var_agrupada * (1/len(t_sec) + 1/len(t_lluv)))
+    else:
+        se = math.sqrt((t_sec.var(ddof=1)/len(t_sec) + t_lluv.var(ddof=1)/len(t_lluv)))
+        gl = (t_sec.var(ddof=1)/len(t_sec) + t_lluv.var(ddof=1)/len(t_lluv))**2 / (
+            (t_sec.var(ddof=1)/len(t_sec))**2/(len(t_sec)-1) + (t_lluv.var(ddof=1)/len(t_lluv))**2/(len(t_lluv)-1))
+    crit = stats.t.ppf(.975, gl)
+    ic = (diferencia - crit*se, diferencia + crit*se)
+    st.markdown("**H₀:** la actividad media es igual en Secas y Lluvias.  \n**H₁:** las medias de actividad difieren entre temporadas.")
+    m1,m2,m3,m4 = st.columns(4)
+    m1.metric("Estadístico t", f"{resultado.statistic:.3f}")
+    m2.metric("p-value", f"{resultado.pvalue:.4f}")
+    m3.metric("IC 95% diferencia", f"[{ic[0]:.2f}, {ic[1]:.2f}]")
+    m4.metric("Varianzas", "Welch" if not equal_var else "Iguales")
+    st.write(f"Normalidad Shapiro–Wilk: Secas p={stat_sec.pvalue:.3f}, Lluvias p={stat_lluv.pvalue:.3f}. Levene p={levene.pvalue:.3f}; se usa `equal_var={equal_var}` según Levene. Diferencia reportada = media Secas − media Lluvias.")
+    if stat_sec.pvalue < .05 or stat_lluv.pvalue < .05:
+        st.caption("Shapiro–Wilk detecta evidencia contra normalidad en al menos un grupo (α=0.05); interpreta la prueba t con cautela y revisa también gráficos y tamaño muestral.")
+    else:
+        st.caption("Shapiro–Wilk no detecta evidencia contra normalidad en los grupos (α=0.05). Levene guía la selección automática entre t agrupada y Welch.")
+    if resultado.pvalue < .05:
+        st.info("Con α=0.05 se rechaza H₀: hay evidencia de diferencia en la actividad media por temporada.")
+    else:
+        st.info("Con α=0.05 no se rechaza H₀: la muestra no aporta evidencia suficiente de diferencia en actividad media.")
+    st.subheader("Asoleamiento y actividad: correlación y regresión lineal")
+    pares = datos.dropna(subset=["horas_asoleamiento", "indice_actividad"])
+    x = pares[["horas_asoleamiento"]].to_numpy()
+    y = pares["indice_actividad"].to_numpy()
+    modelo = LinearRegression().fit(x, y)
+    pearson = stats.pearsonr(x[:, 0], y)
+    m1,m2,m3 = st.columns(3)
+    m1.metric("Pearson r", f"{pearson.statistic:.3f}")
+    m2.metric("R²", f"{modelo.score(x,y):.3f}")
+    m3.metric("p-value", f"{pearson.pvalue:.4g}")
+    st.write(f"Recta estimada: **actividad = {modelo.intercept_:.2f} + {modelo.coef_[0]:.2f} × horas de asoleamiento**")
+    fig = px.scatter(pares, x="horas_asoleamiento", y="indice_actividad", color="temporada", opacity=.72,
+                     color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Relación entre asoleamiento y actividad")
+    xs = np.linspace(pares.horas_asoleamiento.min(), pares.horas_asoleamiento.max(), 100)
+    fig.add_trace(go.Scatter(x=xs, y=modelo.predict(xs.reshape(-1, 1)), mode="lines", name="Tendencia lineal",
+                             line=dict(color=TIERRA, width=3)))
+    st.plotly_chart(estilo(fig), width="stretch")
+    st.markdown("<div class='callout'><b>Limitaciones:</b> correlación no implica causalidad. En un reptil ectotermo, humedad, disponibilidad de alimento, parásitos, estado reproductivo y manejo también pueden influir en la actividad. La simulación sirve para enseñar el método, no para prescribir acciones clínicas.</div>", unsafe_allow_html=True)
+
+elif seccion.startswith("5"):
+    st.header("5. Segmentación inteligente con K-Means")
+    evaluacion = evaluar_clusters(datos_limpios)
+    seleccionado = KMeans(n_clusters=k_seleccionado, random_state=42, n_init=20)
+    X = datos_limpios[["longitud_cm", "peso_gramos"]].to_numpy()
+    scaler = StandardScaler().fit(X)
+    etiquetas = seleccionado.fit_predict(scaler.transform(X))
+    sil_sel = silhouette_score(scaler.transform(X), etiquetas)
+    st.write(f"La evaluación solicita k={k_seleccionado}; silueta para esta alternativa: **{sil_sel:.3f}**. El valor óptimo entre 2 y 6 por silueta es **k={int(evaluacion.loc[evaluacion.silueta.idxmax(), 'k'])}**.")
+    if k_seleccionado != int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"]):
+        st.subheader(f"Vista comparativa de la alternativa k={k_seleccionado}")
+        comparacion_k = datos_limpios[["longitud_cm", "peso_gramos"]].copy()
+        comparacion_k["grupo"] = [f"Grupo {n+1}" for n in etiquetas]
+        centros_k = scaler.inverse_transform(seleccionado.cluster_centers_)
+        fig_k = px.scatter(comparacion_k, x="longitud_cm", y="peso_gramos", color="grupo", opacity=.65,
+                           title="Asignación alternativa en unidades originales")
+        fig_k.add_trace(go.Scatter(x=centros_k[:, 0], y=centros_k[:, 1], mode="markers", name="Centroides",
+                                   marker=dict(symbol="x", size=15, color="#222222", line=dict(width=3))))
+        st.plotly_chart(estilo(fig_k), width="stretch")
+    fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
+    kopt = int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"])
+    fig.add_trace(go.Scatter(x=[kopt], y=[evaluacion.loc[evaluacion.k.eq(kopt), "silueta"].iloc[0]], mode="markers", marker=dict(size=14, color=AMBAR), name="k óptimo"))
+    st.plotly_chart(estilo(fig), width="stretch")
+    st.caption("K-Means definitivo usa el k que maximiza silueta. Para este caso didáctico se espera recuperar tres perfiles latentes; revise la curva y el tamaño de cada segmento.")
+    # Ajuste final a k óptimo y recuperación explícita de centroides en unidades reales.
+    k_optimo = kopt
+    modelo_final = KMeans(n_clusters=k_optimo, random_state=42, n_init=20).fit(scaler.transform(X))
+    centros = scaler.inverse_transform(modelo_final.cluster_centers_)
+    orden = np.argsort(centros[:, 0])
+    nombres = [PERFILES[min(i, 2)] if k_optimo == 3 else f"Grupo {i+1}" for i in range(k_optimo)]
+    mapa = {int(cluster): nombres[pos] for pos, cluster in enumerate(orden)}
+    asignadas = np.array([mapa[int(cluster)] for cluster in modelo_final.labels_])
+    plot_df = datos_limpios[["longitud_cm", "peso_gramos"]].copy()
+    plot_df["segmento"] = asignadas
+    cdf = pd.DataFrame(centros[orden], columns=["longitud_cm", "peso_gramos"])
+    cdf["segmento"] = nombres
+    fig = px.scatter(plot_df, x="longitud_cm", y="peso_gramos", color="segmento", opacity=.65,
+                     color_discrete_sequence=PALETA + ["#668B75", "#B68A57", "#667B85"], title="Perfiles biométricos y centroides (unidades reales)")
+    fig.add_trace(go.Scatter(x=cdf.longitud_cm, y=cdf.peso_gramos, mode="markers", name="Centroides",
+                             marker=dict(symbol="x", size=17, color="#222222", line=dict(width=3))))
+    st.plotly_chart(estilo(fig), width="stretch")
+    st.caption("Los centroides se transformaron de vuelta a centímetros y gramos con `inverse_transform`.")
+    if k_optimo == 3:
+        perfil = datos_limpios.assign(segmento=asignadas).groupby("segmento").agg(
+            ejemplares=("ejemplar_id", "count"), longitud_media_cm=("longitud_cm", "mean"),
+            peso_medio_g=("peso_gramos", "mean"), actividad_media=("indice_actividad", "mean")).reset_index()
+        perfil["Acción de manejo"] = perfil.segmento.map(ACCIONES)
+    else:
+        perfil = datos_limpios.assign(segmento=asignadas).groupby("segmento").agg(
+            ejemplares=("ejemplar_id", "count"), longitud_media_cm=("longitud_cm", "mean"),
+            peso_medio_g=("peso_gramos", "mean"), actividad_media=("indice_actividad", "mean")).reset_index()
+        perfil["Acción de manejo"] = "Validar biometría y asignar protocolo veterinario según etapa de desarrollo."
+    st.subheader("Perfilamiento y acción operativa")
+    st.dataframe(perfil.round(2), width="stretch", hide_index=True)
+    st.caption("La barra lateral permite comparar un k alternativo; el gráfico final y los perfiles ejecutivos mantienen el k elegido por el criterio de silueta.")
+
+else:
+    st.header("6. Storytelling y recomendaciones ejecutivas")
+    st.subheader("Situación → Hallazgos → Plan priorizado")
+    medias = datos.groupby("temporada").indice_actividad.mean()
+    k_eval = evaluar_clusters(datos_limpios)
+    k_opt = int(k_eval.loc[k_eval.silueta.idxmax(), "k"])
+    st.markdown(f"""
+    **Situación.** La UMA necesita usar tiempo, alimento y supervisión veterinaria con criterio, sin exponer ubicaciones sensibles.
+
+    **Hallazgos del ejercicio.** Se modelaron tres perfiles biométricos balanceados y ruido de campo intencional. La curva de silueta selecciona **k={k_opt}**; la actividad media simulada es {medias.idxmax().lower()} en **{medias.idxmax()}**. La relación entre asoleamiento y actividad se analiza como asociación, sujeta a factores ambientales no medidos.
+
+    **Plan priorizado.** (1) Proteger y reforzar nutrición de juveniles; (2) programar aclimatación, marcaje seguro y liberación controlada de subadultos; (3) reservar capacidad veterinaria y refugio para adultos reproductores; (4) revisar anomalías contra bitácoras y capturar humedad, alimento y condición clínica para mejorar el análisis.
+    """)
+    st.subheader("Simulador interactivo de conservación")
+    st.caption("Escenario didáctico anual. Asume que el presupuesto financia rehabilitación a un costo promedio por ejemplar; usa porcentajes de supervivencia para estimar resultados, no como pronóstico de campo.")
+    presupuesto = st.slider("Presupuesto anual disponible (MXN)", 0, 500000, 120000, step=5000)
+    costo = st.number_input("Costo promedio de rehabilitación por ejemplar (MXN)", min_value=100, max_value=50000, value=3000, step=100)
+    segmentos = ["Juveniles en Crecimiento", "Subadultos en Transición", "Adultos Reproductores (Pie de Cría)"]
+    asignaciones_presupuesto = st.columns(3)
+    porcentajes = {}
+    for col, segmento, p_default in zip(asignaciones_presupuesto, segmentos, [45, 35, 20]):
+        with col:
+            st.markdown(f"**{segmento}**")
+            porcentajes[segmento] = st.slider(f"Presupuesto % · {segmento}", 0, 100, p_default, key=f"budget_{segmento}")
+    total_pct = sum(porcentajes.values())
+    if total_pct != 100:
+        st.warning(f"La distribución suma {total_pct}%. Se normalizará proporcionalmente para calcular el escenario.")
+    supervivencia = {}
+    cols = st.columns(3)
+    for col, segmento, pct in zip(cols, segmentos, [75, 65, 85]):
+        with col:
+            supervivencia[segmento] = st.slider(f"Supervivencia esperada · {segmento}", 0, 100, pct, key=f"survival_{segmento}")
+    filas_sim = []
+    for segmento in segmentos:
+        proporcion = porcentajes[segmento] / total_pct if total_pct else 0
+        financiados = int((presupuesto * proporcion) // costo)
+        liberados = int(round(financiados * supervivencia[segmento] / 100))
+        filas_sim.append({"Segmento": segmento, "Presupuesto estimado": presupuesto * proporcion,
+                          "Ejemplares financiables": financiados, "Supervivencia": f"{supervivencia[segmento]}%",
+                          "Rehabilitados/liberados estimados": liberados})
+    simulacion = pd.DataFrame(filas_sim)
+    total_liberados = int(simulacion["Rehabilitados/liberados estimados"].sum())
+    prev = int((presupuesto // costo) * .65)
+    st.metric("Ejemplares estimados rehabilitados o liberados al año", total_liberados, delta=f"{total_liberados-prev:+d} vs. referencia base")
+    st.dataframe(simulacion.style.format({"Presupuesto estimado": "${:,.0f}"}), width="stretch", hide_index=True)
+    st.caption("Referencia base: mismo presupuesto y costo por ejemplar, con 65% de supervivencia uniforme. Valores esperados redondeados.")
+
+st.divider()
+st.caption("UMA Iguanas · Datos sintéticos reproducibles con semilla fija · Material académico de Análisis y Exploración de Datos")

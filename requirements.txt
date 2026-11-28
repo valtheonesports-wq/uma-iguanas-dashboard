@@ -1,0 +1,9 @@
+streamlit>=1.49
+duckdb
+pandas
+numpy
+scipy
+scikit-learn
+plotly
+matplotlib
+seaborn
