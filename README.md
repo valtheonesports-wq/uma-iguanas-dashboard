@@ -1,6 +1,43 @@
-# UMA Iguanas | Exploración y manejo basado en datos
+# UMA Iguanas | Análisis y exploración de datos
 
-Dashboard académico en Streamlit para explorar biometría y actividad de 240 ejemplares sintéticos de iguana verde y negra. Los registros son simulados; no representan animales reales ni sustituyen el criterio veterinario.
+Dashboard académico en Streamlit para una UMA ficticia que maneja iguana verde e iguana negra. Sirve para explorar biometría y actividad, comparar temporadas y mostrar cómo un análisis puede apoyar decisiones de manejo. No sustituye datos de campo ni criterio veterinario.
+
+## URL de entrega
+
+[Abrir el dashboard publicado en Streamlit](https://uma-iguanas-dashboard-8rxsqx6dubvyapp9rq9yclv.streamlit.app/)
+
+## Guía para la exposición de U5 y U6
+
+### U5 · Segmentación con K-means
+
+El dashboard estandariza longitud y peso para que sus unidades distintas no dominen las distancias. Compara soluciones de **k=2 a k=6** con el coeficiente de silueta y usa como resultado principal el k con mayor silueta. La gráfica de dispersión muestra los ejemplares y los centroides en centímetros y gramos. Cuando el resultado forma tres grupos, los perfiles se nombran como juveniles, subadultos y adultos reproductores, con una acción de manejo diferente para cada uno. El control lateral permite observar una solución alternativa sin reemplazar la selección principal por silueta.
+
+Para explicarlo: una silueta más alta indica que, en promedio, los registros están más cerca de su propio grupo que de los grupos vecinos. La elección depende de estos datos sintéticos y no demuestra que existan las mismas etapas en una población real. La rúbrica pide una sola técnica de exploración, así que el prototipo presenta K-means como su técnica de U5.
+
+### U6 · Dashboard, narrativa y recomendación
+
+La navegación divide el análisis en seis módulos: situación y ética; exploración; limpieza; inferencia; K-means; y recomendaciones. En la barra lateral se pueden filtrar temporadas, escoger una variable y cambiar k para comparar. El último módulo presenta una secuencia de situación, hallazgos y plan priorizado, seguida de un simulador de presupuesto, costo por ejemplar y supervivencia esperada por segmento.
+
+El simulador es un escenario didáctico. Sus costos, porcentajes y supervivencias son supuestos editables, no estimaciones validadas para campo. Las recomendaciones se deben contrastar con bitácoras, personal veterinario y datos reales antes de usarse en una UMA.
+
+## Cómo se construyeron los datos
+
+DuckDB genera **240 registros sintéticos en memoria**, balanceados en tres perfiles latentes y dos temporadas. El diseño incluye valores faltantes y valores extremos intencionales para practicar imputación por mediana, capping de Tukey y estandarización z-score. No se cargan datos personales, coordenadas de fauna ni mediciones reales. La fuente del dataset es el generador incluido en `app.py`, no una descarga externa.
+
+## Mapa de módulos
+
+| Unidad | Qué muestra |
+| --- | --- |
+| U1 | Pregunta de decisión, diccionario de variables, fuente sintética y protocolo ético |
+| U2 | Media, mediana, desviación estándar, rango, histogramas, boxplots, Tukey y comparación estacional |
+| U3 | Imputación, capping, z-score y comparación antes/después |
+| U4 | Prueba t con IC del 95%, correlación de Pearson, regresión lineal y diagnósticos de residuos |
+| U5 | K-means, selección de k por silueta, perfiles y acciones de manejo |
+| U6 | Storytelling, recomendación y simulador interactivo de conservación |
+
+## Pruebas y ajustes del prototipo
+
+La aplicación se revisó localmente en los seis módulos con `streamlit.testing.v1.AppTest` y no reportó excepciones. La interfaz usa un tema claro con contraste legible. Las interacciones principales son el filtro de temporada, la selección de variable, el selector de k y los controles del simulador.
 
 ## Ejecutar localmente
 
@@ -13,12 +50,8 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Publicar en Streamlit Community Cloud
+## Archivos principales
 
-1. Sube `app.py`, `requirements.txt` y `README.md` a un repositorio de GitHub.
-2. En [Streamlit Community Cloud](https://share.streamlit.io/), crea una app y selecciona el repositorio, la rama y `app.py`.
-3. Despliega. No se necesitan secretos ni archivos de datos externos: DuckDB genera los datos sintéticos en memoria al iniciar la app.
-
-## Contenido
-
-La barra lateral permite filtrar temporada, elegir la variable exploratoria y configurar k. Las seis secciones recorren contexto y ética, exploración, limpieza, inferencia, segmentación K-Means y recomendaciones con un simulador de manejo.
+- `app.py`: generación de datos, cálculos, gráficas e interacción.
+- `requirements.txt`: dependencias de Python.
+- `.streamlit/config.toml`: colores y tema de alto contraste.

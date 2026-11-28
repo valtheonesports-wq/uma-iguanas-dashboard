@@ -203,6 +203,11 @@ if seccion.startswith("1"):
     a.metric("Registros sintéticos", f"{len(datos):,}")
     b.metric("Perfiles latentes", "3 × 80")
     c.metric("Temporadas", "Secas y Lluvias")
+    st.info(
+        "**Fuente y alcance.** No se importó un archivo externo ni se usaron mediciones de campo: "
+        "DuckDB genera 240 registros sintéticos en memoria. El diseño incluye valores faltantes y extremos "
+        "intencionales para practicar limpieza; las conclusiones describen la simulación, no una población real."
+    )
     st.subheader("Diccionario de datos")
     st.dataframe(tabla_descriptiva(), width="stretch", hide_index=True)
     st.subheader("Vista previa de los datos crudos")
@@ -224,6 +229,36 @@ elif seccion.startswith("2"):
     resumen.index = [ETIQUETAS[i] for i in resumen.index]
     st.subheader("Resumen numérico dinámico")
     st.dataframe(resumen.round(2), width="stretch")
+    serie = filtrados[variable].dropna()
+    media, mediana = serie.mean(), serie.median()
+    desviacion, rango = serie.std(), serie.max() - serie.min()
+    if media > mediana:
+        forma = "La media supera a la mediana; algunos valores altos desplazan el promedio hacia arriba."
+    elif media < mediana:
+        forma = "La media queda por debajo de la mediana; algunos valores bajos desplazan el promedio hacia abajo."
+    else:
+        forma = "La media y la mediana son iguales en esta selección."
+    st.subheader("¿Cómo se leen estas medidas?")
+    st.write(
+        f"Para **{ETIQUETAS[variable]}**, la media es **{media:.2f} {UNIDADES[variable]}** y "
+        f"la mediana es **{mediana:.2f} {UNIDADES[variable]}**. {forma} "
+        f"La desviación estándar es **{desviacion:.2f} {UNIDADES[variable]}** y resume cuánto suelen apartarse los registros del promedio. "
+        f"El rango observado es **{rango:.2f} {UNIDADES[variable]}**, desde {serie.min():.2f} hasta {serie.max():.2f}."
+    )
+    por_temporada = filtrados.groupby("temporada")[variable].median().sort_values(ascending=False)
+    if len(por_temporada) > 1:
+        temporada_alta, temporada_baja = por_temporada.index[0], por_temporada.index[-1]
+        diferencia_mediana = por_temporada.iloc[0] - por_temporada.iloc[-1]
+        st.write(
+            f"En el boxplot, la mediana de **{temporada_alta}** supera a la de **{temporada_baja}** "
+            f"por **{diferencia_mediana:.2f} {UNIDADES[variable]}**. El histograma compara la forma y concentración "
+            "de los valores por temporada; el boxplot compara mediana, dispersión central y posibles extremos."
+        )
+    else:
+        st.write(
+            "El histograma muestra dónde se concentran los registros de la temporada seleccionada. "
+            "El boxplot resume su mediana, dispersión central y posibles valores extremos."
+        )
     izquierda, derecha = st.columns(2)
     with izquierda:
         fig = px.histogram(filtrados, x=variable, color="temporada", marginal="rug", nbins=28,
@@ -233,7 +268,6 @@ elif seccion.startswith("2"):
         fig = px.box(filtrados, y=variable, x="temporada", color="temporada", points="outliers",
                      color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Boxplot por temporada")
         st.plotly_chart(estilo(fig), width="stretch")
-    serie = filtrados[variable].dropna()
     q1, q3 = serie.quantile(.25), serie.quantile(.75)
     iqr = q3 - q1
     atipicos = filtrados[(filtrados[variable] < q1 - 1.5*iqr) | (filtrados[variable] > q3 + 1.5*iqr)]
@@ -326,17 +360,50 @@ elif seccion.startswith("4"):
     y = pares["indice_actividad"].to_numpy()
     modelo = LinearRegression().fit(x, y)
     pearson = stats.pearsonr(x[:, 0], y)
+    predichos = modelo.predict(x)
+    residuos = y - predichos
+    grados_libertad = len(y) - 2
+    suma_cuadrados_x = float(np.sum((x[:, 0] - x[:, 0].mean()) ** 2))
+    error_estandar_pendiente = math.sqrt(float(np.sum(residuos ** 2)) / grados_libertad / suma_cuadrados_x)
+    critico_pendiente = stats.t.ppf(.975, grados_libertad)
+    ic_pendiente = (
+        float(modelo.coef_[0] - critico_pendiente * error_estandar_pendiente),
+        float(modelo.coef_[0] + critico_pendiente * error_estandar_pendiente),
+    )
+    normalidad_residuos = stats.shapiro(residuos)
     m1,m2,m3 = st.columns(3)
     m1.metric("Pearson r", f"{pearson.statistic:.3f}")
     m2.metric("R²", f"{modelo.score(x,y):.3f}")
     m3.metric("p-value", f"{pearson.pvalue:.4g}")
     st.write(f"Recta estimada: **actividad = {modelo.intercept_:.2f} + {modelo.coef_[0]:.2f} × horas de asoleamiento**")
+    direccion = "positiva" if pearson.statistic > 0 else "negativa" if pearson.statistic < 0 else "nula"
+    st.write(
+        f"**Interpretación.** La asociación lineal es {direccion} (r={pearson.statistic:.3f}). "
+        f"Una hora adicional de asoleamiento se asocia, en promedio, con **{modelo.coef_[0]:.2f} puntos** "
+        f"de diferencia en actividad (IC 95% de la pendiente: [{ic_pendiente[0]:.2f}, {ic_pendiente[1]:.2f}]). "
+        f"El modelo resume **{modelo.score(x, y):.1%}** de la variación observada (R²). "
+        f"Con α=0.05, el valor p { 'aporta evidencia de asociación lineal' if pearson.pvalue < .05 else 'no aporta evidencia suficiente de asociación lineal' } en estos datos simulados."
+    )
     fig = px.scatter(pares, x="horas_asoleamiento", y="indice_actividad", color="temporada", opacity=.72,
                      color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Relación entre asoleamiento y actividad")
     xs = np.linspace(pares.horas_asoleamiento.min(), pares.horas_asoleamiento.max(), 100)
     fig.add_trace(go.Scatter(x=xs, y=modelo.predict(xs.reshape(-1, 1)), mode="lines", name="Tendencia lineal",
                              line=dict(color=TIERRA, width=3)))
     st.plotly_chart(estilo(fig), width="stretch")
+    diagnosticos = make_subplots(rows=1, cols=2, subplot_titles=["Residuos frente a valores ajustados", "Distribución de residuos"])
+    diagnosticos.add_trace(go.Scatter(x=predichos, y=residuos, mode="markers", name="Residuos",
+                                      marker=dict(color=VERDE_MEDIO, opacity=.65)), row=1, col=1)
+    diagnosticos.add_hline(y=0, line_dash="dash", line_color=TIERRA, row=1, col=1)
+    diagnosticos.add_trace(go.Histogram(x=residuos, nbinsx=24, name="Residuos",
+                                        marker_color=AMBAR), row=1, col=2)
+    diagnosticos.update_layout(title="Diagnóstico visual de la regresión", showlegend=False, height=390)
+    st.plotly_chart(estilo(diagnosticos), width="stretch")
+    st.write(
+        f"Shapiro–Wilk sobre residuos: p={normalidad_residuos.pvalue:.3f}. "
+        "En el gráfico de residuos, busca una nube alrededor de cero sin curva ni cambio marcado de amplitud; "
+        "el histograma ayuda a revisar si los residuos son aproximadamente simétricos. "
+        "Estas comprobaciones son diagnósticos, no demuestran que se cumplan los supuestos."
+    )
     st.markdown("<div class='callout'><b>Limitaciones:</b> correlación no implica causalidad. En un reptil ectotermo, humedad, disponibilidad de alimento, parásitos, estado reproductivo y manejo también pueden influir en la actividad. La simulación sirve para enseñar el método, no para prescribir acciones clínicas.</div>", unsafe_allow_html=True)
 
 elif seccion.startswith("5"):
