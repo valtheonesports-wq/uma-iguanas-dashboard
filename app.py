@@ -11,6 +11,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+from streamlit.errors import StreamlitSecretNotFoundError
 from scipy import stats
 from sklearn.cluster import KMeans
 from sklearn.linear_model import LinearRegression
@@ -39,6 +40,9 @@ ACCIONES = {
 VARIABLES = ["longitud_cm", "peso_gramos", "horas_asoleamiento", "indice_actividad"]
 UNIDADES = {"longitud_cm": "cm LHC", "peso_gramos": "g", "horas_asoleamiento": "h/día", "indice_actividad": "puntos (0–100)"}
 UMBRAL_PRIVACIDAD = 10
+ESQUEMA_CSV_PRIVADO = {
+    "temporada", "longitud_cm", "peso_gramos", "horas_asoleamiento", "indice_actividad",
+}
 ETIQUETAS = {
     "longitud_cm": "Longitud hocico-cloaca (cm)",
     "peso_gramos": "Peso corporal (g)",
@@ -216,6 +220,7 @@ with st.sidebar:
     seccion = st.radio("Módulos", [
         "1 · Situación, datos y ética", "2 · Estadística exploratoria", "3 · Preparación y limpieza",
         "4 · Análisis inferencial", "5 · Segmentación K-Means", "6 · Recomendaciones ejecutivas",
+        "7 · Área profesional (protegida)",
     ])
     st.divider()
     st.subheader("Filtros interactivos")
@@ -598,7 +603,7 @@ elif seccion.startswith("5"):
         st.caption(f"{ocultos} segmento(s) suprimido(s) por tener menos de {UMBRAL_PRIVACIDAD} registros.")
     st.caption("La barra lateral permite comparar un k alternativo; el gráfico final y los perfiles ejecutivos mantienen el k elegido por el criterio de silueta.")
 
-else:
+elif seccion.startswith("6"):
     st.header("6. Storytelling y recomendaciones ejecutivas")
     st.subheader("Situación → Hallazgos → Plan priorizado")
     medias = datos.groupby("temporada").indice_actividad.mean()
@@ -644,6 +649,110 @@ else:
     st.metric("Ejemplares estimados rehabilitados o liberados al año", total_liberados, delta=f"{total_liberados-prev:+d} vs. referencia base")
     st.dataframe(simulacion.style.format({"Presupuesto estimado": "${:,.0f}"}), width="stretch", hide_index=True)
     st.caption("Referencia base: mismo presupuesto y costo por ejemplar, con 65% de supervivencia uniforme. Valores esperados redondeados.")
+
+else:
+    st.header("7. Área profesional para datos reales")
+    st.warning(
+        "Esta zona es distinta de la demostración pública. Solo deben entrar profesionales cuyos correos "
+        "estén autorizados; los datos cargados aquí no se agregan a la simulación pública."
+    )
+    try:
+        configuracion_auth = st.secrets.get("auth", {})
+        configuracion_acceso = st.secrets.get("access", {})
+    except StreamlitSecretNotFoundError:
+        configuracion_auth = {}
+        configuracion_acceso = {}
+    campos_oidc = ("redirect_uri", "cookie_secret", "client_id", "client_secret", "server_metadata_url")
+    correos_permitidos = configuracion_acceso.get("allowed_emails", [])
+    oidc_configurado = (
+        all(configuracion_auth.get(campo) for campo in campos_oidc)
+        and isinstance(correos_permitidos, (list, tuple))
+        and bool(correos_permitidos)
+    )
+
+    if not oidc_configurado:
+        st.error(
+            "El acceso está cerrado porque falta configurar Google OIDC y la lista de correos autorizados "
+            "en Streamlit Secrets. No cargues datos reales hasta completar esa configuración."
+        )
+        st.markdown("""
+        **Configuración requerida en Streamlit Cloud → app → Settings → Secrets:**
+
+        ```toml
+        [auth]
+        redirect_uri = "https://uma-iguanas-dashboard-8rxsqx6dubvyapp9rq9yclv.streamlit.app/oauth2callback"
+        cookie_secret = "GENERAR_UN_SECRETO_ALEATORIO_LARGO"
+        client_id = "CLIENT_ID_DE_GOOGLE"
+        client_secret = "CLIENT_SECRET_DE_GOOGLE"
+        server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+
+        [access]
+        allowed_emails = ["profesional@institucion.mx"]
+        ```
+
+        Registra esa URL de retorno en el cliente OAuth de Google. No guardes estos valores en GitHub.
+        """)
+    elif not getattr(st.user, "is_logged_in", False):
+        st.info("Inicia sesión con Google. Solo los correos de la lista autorizada podrán continuar.")
+        st.button("Iniciar sesión con Google", on_click=st.login)
+    else:
+        correo_usuario = str(getattr(st.user, "email", "")).strip().casefold()
+        correo_verificado = bool(getattr(st.user, "email_verified", False))
+        lista_autorizada = {str(correo).strip().casefold() for correo in correos_permitidos}
+        if not correo_verificado or correo_usuario not in lista_autorizada:
+            st.error("Acceso denegado. Esta cuenta no está en la lista de profesionales autorizados.")
+            st.button("Cerrar sesión", on_click=st.logout)
+        else:
+            st.success("Acceso autorizado. Los archivos se procesan en esta sesión y no se guardan en DuckDB ni en el repositorio.")
+            st.button("Cerrar sesión", on_click=st.logout)
+            archivo = st.file_uploader(
+                "CSV biométrico autorizado",
+                type=["csv"],
+                help="Solo se aceptan temporada, longitud_cm, peso_gramos, horas_asoleamiento e indice_actividad. No incluyas IDs ni ubicaciones.",
+            )
+            if archivo is not None:
+                try:
+                    registros_privados = pd.read_csv(archivo)
+                except (UnicodeDecodeError, pd.errors.ParserError, ValueError):
+                    st.error("No se pudo leer el CSV. Verifica el formato sin compartir aquí los registros.")
+                else:
+                    if registros_privados.columns.has_duplicates or set(registros_privados.columns) != ESQUEMA_CSV_PRIVADO:
+                        st.error(
+                            "Archivo rechazado. Debe contener exactamente las cinco columnas indicadas, "
+                            "sin identificadores, nombres, coordenadas ni campos adicionales."
+                        )
+                    else:
+                        analisis_privado = registros_privados.copy()
+                        analisis_privado["temporada"] = analisis_privado["temporada"].astype("string").str.strip()
+                        columnas_numericas = ESQUEMA_CSV_PRIVADO - {"temporada"}
+                        for columna in columnas_numericas:
+                            analisis_privado[columna] = pd.to_numeric(analisis_privado[columna], errors="coerce")
+                        analisis_privado = analisis_privado.dropna(subset=list(ESQUEMA_CSV_PRIVADO))
+                        analisis_privado = analisis_privado[
+                            analisis_privado.temporada.isin(["Secas", "Lluvias"])
+                        ]
+                        resumen_privado = analisis_privado.groupby("temporada").agg(
+                            registros=("temporada", "size"),
+                            longitud_media_cm=("longitud_cm", "mean"),
+                            peso_medio_g=("peso_gramos", "mean"),
+                            asoleamiento_medio_h=("horas_asoleamiento", "mean"),
+                            actividad_media=("indice_actividad", "mean"),
+                        ).reset_index()
+                        resumen_visible = resumen_privado[
+                            resumen_privado.registros >= UMBRAL_PRIVACIDAD
+                        ].drop(columns="registros").round(2)
+                        if resumen_visible.empty:
+                            st.info(
+                                f"No se muestra ningún resultado: cada grupo debe tener al menos "
+                                f"{UMBRAL_PRIVACIDAD} registros válidos."
+                            )
+                        else:
+                            st.subheader("Resumen agregado de la sesión protegida")
+                            st.dataframe(resumen_visible, width="stretch", hide_index=True)
+                            st.caption(
+                                f"Se excluyen grupos con menos de {UMBRAL_PRIVACIDAD} registros. "
+                                "No se muestran ni exportan filas individuales. Revisa estos resultados antes de compartirlos."
+                            )
 
 st.divider()
 st.caption("UMA Iguanas · Datos sintéticos reproducibles con semilla fija · Material académico de Análisis y Exploración de Datos")
