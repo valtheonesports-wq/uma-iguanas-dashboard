@@ -10,13 +10,19 @@ Dashboard académico en Streamlit para una UMA ficticia que maneja iguana verde 
 
 ### U5 · Segmentación con K-means
 
-El dashboard estandariza longitud y peso para que sus unidades distintas no dominen las distancias. Compara soluciones de **k=2 a k=6** con el coeficiente de silueta y usa como resultado principal el k con mayor silueta. La gráfica de dispersión muestra los ejemplares y los centroides en centímetros y gramos. Cuando el resultado forma tres grupos, los perfiles se nombran como juveniles, subadultos y adultos reproductores, con una acción de manejo diferente para cada uno. El control lateral permite observar una solución alternativa sin reemplazar la selección principal por silueta.
+El dashboard estandariza longitud y peso para que sus unidades distintas no dominen las distancias. Compara soluciones de **k=2 a k=6** con el coeficiente de silueta y usa como resultado principal el k con mayor silueta. La visualización ejecutiva muestra promedios por segmento publicable, no puntos individuales. Los segmentos con menos de diez registros se suprimen. Cuando el resultado forma tres grupos, los perfiles se nombran como juveniles, subadultos y adultos reproductores, con una acción de manejo diferente para cada uno. El control lateral permite observar una solución alternativa sin reemplazar la selección principal por silueta.
 
 Para explicarlo: una silueta más alta indica que, en promedio, los registros están más cerca de su propio grupo que de los grupos vecinos. La elección depende de estos datos sintéticos y no demuestra que existan las mismas etapas en una población real. La rúbrica pide una sola técnica de exploración, así que el prototipo presenta K-means como su técnica de U5.
 
 ### U6 · Dashboard, narrativa y recomendación
 
 La navegación divide el análisis en seis módulos: situación y ética; exploración; limpieza; inferencia; K-means; y recomendaciones. En la barra lateral se pueden filtrar temporadas, escoger una variable y cambiar k para comparar. El último módulo presenta una secuencia de situación, hallazgos y plan priorizado, seguida de un simulador de presupuesto, costo por ejemplar y supervivencia esperada por segmento.
+
+## Privacidad estadística demostrativa
+
+La interfaz pública evita publicar filas de ejemplares, identificadores y coordenadas precisas. Los histogramas, diagnósticos y gráficas bivariadas se muestran en intervalos agrupados. Los segmentos de K-means con **menos de 10 registros** no publican conteos exactos, promedios ni centroides; sus métricas se suprimen. En descriptiva se muestran percentiles centrales en lugar de extremos individuales. El umbral es una regla didáctica fija para este prototipo, no un estándar universal ni una garantía de anonimato.
+
+Con datos reales, los registros fuente deben permanecer en almacenamiento privado con acceso limitado a personal autorizado. Antes de compartir resultados se debe revisar el riesgo de reidentificación considerando el contexto, combinaciones de variables y publicaciones previas. El prototipo no incluye autenticación de profesionales ni carga de datos reales.
 
 El simulador es un escenario didáctico. Sus costos, porcentajes y supervivencias son supuestos editables, no estimaciones validadas para campo. Las recomendaciones se deben contrastar con bitácoras, personal veterinario y datos reales antes de usarse en una UMA.
 
@@ -28,16 +34,16 @@ DuckDB genera **240 registros sintéticos en memoria**, balanceados en tres perf
 
 | Unidad | Qué muestra |
 | --- | --- |
-| U1 | Pregunta de decisión, diccionario de variables, fuente sintética y protocolo ético |
-| U2 | Media, mediana, desviación estándar, rango, histogramas, boxplots, Tukey y comparación estacional |
-| U3 | Imputación, capping, z-score y comparación antes/después |
+| U1 | Pregunta de decisión, diccionario de variables, fuente sintética, protocolo ético y divulgación estadística agregada |
+| U2 | Media, mediana, desviación estándar, percentiles centrales, histogramas agrupados, cuartiles agregados y comparación estacional |
+| U3 | Imputación, capping, z-score y comparación agregada antes/después sin filas crudas |
 | U4 | Prueba t con IC del 95%, correlación de Pearson, regresión lineal y diagnósticos de residuos |
 | U5 | K-means, selección de k por silueta, perfiles y acciones de manejo |
 | U6 | Storytelling, recomendación y simulador interactivo de conservación |
 
 ## Pruebas y ajustes del prototipo
 
-La aplicación se revisó localmente en los seis módulos con `streamlit.testing.v1.AppTest` y no reportó excepciones. La interfaz usa un tema claro con contraste legible. Las interacciones principales son el filtro de temporada, la selección de variable, el selector de k y los controles del simulador.
+La aplicación se revisó previamente en los seis módulos con `streamlit.testing.v1.AppTest` y no reportó excepciones. La interfaz usa un tema claro con contraste legible. Las interacciones principales son el filtro de temporada, la selección de variable, el selector de k y los controles del simulador. Esta actualización añade supresión de segmentos pequeños y reemplaza gráficos de registros individuales por agregados.
 
 ## Ejecutar localmente
 
