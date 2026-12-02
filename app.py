@@ -688,13 +688,13 @@ else:
     st.subheader("Vista profesional: acceso de demostración")
     st.caption("Ingresa el código ficticio para mostrar cómo cambiaría el nivel de detalle para personal autorizado.")
     st.info(f"Código de demostración: `{CODIGO_DEMO_PROFESIONAL}`. Es ficticio y no protege datos reales.")
-    with st.form("acceso_profesional_demo"):
+    with st.form("formulario_acceso_profesional"):
         codigo_ingresado = st.text_input("Código de demostración", type="password")
         intentar_acceso = st.form_submit_button("Entrar a la vista profesional")
     if intentar_acceso:
         codigo_normalizado = codigo_ingresado.strip().upper().replace("–", "-").replace("—", "-").replace("−", "-")
-        st.session_state["acceso_profesional_demo"] = codigo_normalizado == CODIGO_DEMO_PROFESIONAL
-    if st.session_state.get("acceso_profesional_demo", False):
+        st.session_state["profesional_demo_desbloqueado"] = codigo_normalizado == CODIGO_DEMO_PROFESIONAL
+    if st.session_state.get("profesional_demo_desbloqueado", False):
         st.success("Acceso profesional de demostración activado.")
         st.caption("Muestra de registros ficticios; nunca cargues aquí información real o confidencial.")
         muestra_demo = datos.head(12).rename(columns={
@@ -708,7 +708,7 @@ else:
         st.dataframe(muestra_demo, width="stretch", hide_index=True)
         st.caption("Código ficticio para la exposición: UMA-DEMO-2026. No es una contraseña real.")
         if st.button("Cerrar vista profesional"):
-            st.session_state["acceso_profesional_demo"] = False
+            st.session_state["profesional_demo_desbloqueado"] = False
             st.rerun()
     elif intentar_acceso:
         st.error(f"Código incorrecto. Para esta demostración, escribe {CODIGO_DEMO_PROFESIONAL}.")
