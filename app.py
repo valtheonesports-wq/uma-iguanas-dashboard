@@ -503,12 +503,45 @@ elif seccion.startswith("5"):
     scaler = StandardScaler().fit(X)
     etiquetas = seleccionado.fit_predict(scaler.transform(X))
     sil_sel = silhouette_score(scaler.transform(X), etiquetas)
-    st.write(f"La evaluación solicita k={k_seleccionado}; silueta para esta alternativa: **{sil_sel:.3f}**. El valor óptimo entre 2 y 6 por silueta es **k={int(evaluacion.loc[evaluacion.silueta.idxmax(), 'k'])}**.")
-    if k_seleccionado != int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"]):
-        st.subheader(f"Vista comparativa de la alternativa k={k_seleccionado}")
-        st.info("La alternativa se calcula internamente, pero no se muestran puntos de ejemplares. La tabla de segmentos aplica el mismo umbral de privacidad.")
-    fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
     kopt = int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"])
+    st.write(f"La evaluación solicita k={k_seleccionado}; silueta para esta alternativa: **{sil_sel:.3f}**. El valor óptimo entre 2 y 6 por silueta es **k={kopt}**.")
+    if k_seleccionado != kopt:
+        st.subheader(f"Vista comparativa de la alternativa k={k_seleccionado}")
+        centros_alt = scaler.inverse_transform(seleccionado.cluster_centers_)
+        orden_alt = np.argsort(centros_alt[:, 0])
+        nombres_alt = [f"Alternativa {i + 1}" for i in range(k_seleccionado)]
+        mapa_alt = {int(cluster): nombres_alt[pos] for pos, cluster in enumerate(orden_alt)}
+        segmentos_alt = np.array([mapa_alt[int(cluster)] for cluster in etiquetas])
+        perfil_alt = datos_limpios.assign(segmento=segmentos_alt).groupby("segmento").agg(
+            ejemplares=("ejemplar_id", "count"), longitud_media_cm=("longitud_cm", "mean"),
+            peso_medio_g=("peso_gramos", "mean"), actividad_media=("indice_actividad", "mean")).reset_index()
+        perfil_alt["Acción de manejo"] = "Comparación exploratoria; validar antes de aplicar."
+        perfil_alt_publico = perfil_alt.loc[perfil_alt.ejemplares >= UMBRAL_PRIVACIDAD].copy()
+        if not perfil_alt_publico.empty:
+            fig_alt = px.scatter(
+                perfil_alt_publico, x="longitud_media_cm", y="peso_medio_g", color="segmento",
+                size="ejemplares", text="segmento",
+                color_discrete_sequence=PALETA + ["#668B75", "#B68A57", "#667B85"],
+                title=f"Promedios biométricos con la alternativa k={k_seleccionado}",
+            )
+            fig_alt.update_traces(marker=dict(sizemin=14), textposition="top center")
+            st.plotly_chart(estilo(fig_alt), width="stretch")
+        else:
+            st.info(f"Con k={k_seleccionado}, todos los grupos tienen menos de {UMBRAL_PRIVACIDAD} registros; se suprimen sus promedios.")
+        ocultos_alt = int((perfil_alt.ejemplares < UMBRAL_PRIVACIDAD).sum())
+        mascara_alt = perfil_alt.ejemplares < UMBRAL_PRIVACIDAD
+        perfil_alt = perfil_alt.astype({
+            "longitud_media_cm": "object", "peso_medio_g": "object",
+            "actividad_media": "object", "ejemplares": "object",
+        })
+        perfil_alt.loc[mascara_alt, ["longitud_media_cm", "peso_medio_g", "actividad_media", "Acción de manejo"]] = "Suprimido (<10)"
+        perfil_alt.loc[mascara_alt, "segmento"] = "Grupo suprimido"
+        perfil_alt.loc[mascara_alt, "ejemplares"] = "<10 (suprimido)"
+        st.dataframe(perfil_alt, width="stretch", hide_index=True)
+        st.caption("La gráfica y la tabla muestran promedios agregados; nunca puntos ni filas individuales.")
+        if ocultos_alt:
+            st.caption(f"{ocultos_alt} grupo(s) de la alternativa se suprimen por tener menos de {UMBRAL_PRIVACIDAD} registros.")
+    fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
     fig.add_trace(go.Scatter(x=[kopt], y=[evaluacion.loc[evaluacion.k.eq(kopt), "silueta"].iloc[0]], mode="markers", marker=dict(size=14, color=AMBAR), name="k óptimo"))
     st.plotly_chart(estilo(fig), width="stretch")
     st.caption("K-Means definitivo usa el k que maximiza silueta. Para este caso didáctico se espera recuperar tres perfiles latentes; revise la curva y el tamaño de cada segmento.")
