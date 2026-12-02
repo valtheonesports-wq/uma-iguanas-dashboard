@@ -687,11 +687,13 @@ else:
     st.divider()
     st.subheader("Vista profesional: acceso de demostración")
     st.caption("Ingresa el código ficticio para mostrar cómo cambiaría el nivel de detalle para personal autorizado.")
+    st.info(f"Código de demostración: `{CODIGO_DEMO_PROFESIONAL}`. Es ficticio y no protege datos reales.")
     with st.form("acceso_profesional_demo"):
         codigo_ingresado = st.text_input("Código de demostración", type="password")
         intentar_acceso = st.form_submit_button("Entrar a la vista profesional")
     if intentar_acceso:
-        st.session_state["acceso_profesional_demo"] = codigo_ingresado == CODIGO_DEMO_PROFESIONAL
+        codigo_normalizado = codigo_ingresado.strip().upper().replace("–", "-").replace("—", "-").replace("−", "-")
+        st.session_state["acceso_profesional_demo"] = codigo_normalizado == CODIGO_DEMO_PROFESIONAL
     if st.session_state.get("acceso_profesional_demo", False):
         st.success("Acceso profesional de demostración activado.")
         st.caption("Muestra de registros ficticios; nunca cargues aquí información real o confidencial.")
@@ -709,7 +711,7 @@ else:
             st.session_state["acceso_profesional_demo"] = False
             st.rerun()
     elif intentar_acceso:
-        st.error("Código de demostración incorrecto.")
+        st.error(f"Código incorrecto. Para esta demostración, escribe {CODIGO_DEMO_PROFESIONAL}.")
 
 st.divider()
 st.caption("UMA Iguanas · Datos sintéticos reproducibles con semilla fija · Material académico de Análisis y Exploración de Datos")
