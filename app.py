@@ -38,6 +38,7 @@ ACCIONES = {
 }
 VARIABLES = ["longitud_cm", "peso_gramos", "horas_asoleamiento", "indice_actividad"]
 UNIDADES = {"longitud_cm": "cm LHC", "peso_gramos": "g", "horas_asoleamiento": "h/día", "indice_actividad": "puntos (0–100)"}
+UMBRAL_PRIVACIDAD = 10
 ETIQUETAS = {
     "longitud_cm": "Longitud hocico-cloaca (cm)",
     "peso_gramos": "Peso corporal (g)",
@@ -146,6 +147,40 @@ def estilo(fig: go.Figure) -> go.Figure:
     return fig
 
 
+def resumir_por_grupo(datos: pd.DataFrame, grupo: str, valor: str) -> pd.DataFrame:
+    """Publica promedios por intervalos con al menos el umbral de privacidad."""
+    filas = []
+    for nombre, bloque in datos.groupby(grupo, observed=True):
+        n = len(bloque)
+        if n < UMBRAL_PRIVACIDAD:
+            continue
+        q = max(1, n // UMBRAL_PRIVACIDAD)
+        intervalos = pd.qcut(bloque[valor], q=q, duplicates="drop")
+        agregado = bloque.assign(intervalo=intervalos).groupby("intervalo", observed=True)[valor].agg(
+            promedio="mean", registros="size").reset_index()
+        agregado = agregado[agregado.registros >= UMBRAL_PRIVACIDAD]
+        agregado["intervalo"] = [f"Intervalo {i + 1}" for i in range(len(agregado))]
+        agregado[grupo] = nombre
+        filas.append(agregado)
+    return pd.concat(filas, ignore_index=True) if filas else pd.DataFrame(columns=["intervalo", "promedio", "registros", grupo])
+
+
+def resumir_pares_privado(datos: pd.DataFrame, grupo: str, x: str, y: str) -> pd.DataFrame:
+    """Agrupa pares numéricos por cuantiles y excluye celdas pequeñas."""
+    filas = []
+    for nombre, bloque in datos.groupby(grupo, observed=True):
+        if len(bloque) < UMBRAL_PRIVACIDAD:
+            continue
+        q = max(1, len(bloque) // UMBRAL_PRIVACIDAD)
+        intervalos = pd.qcut(bloque[x], q=q, duplicates="drop")
+        agregado = bloque.assign(intervalo=intervalos).groupby("intervalo", observed=True).agg(
+            x_promedio=(x, "mean"), y_promedio=(y, "mean"), registros=(y, "size")).reset_index()
+        agregado = agregado[agregado.registros >= UMBRAL_PRIVACIDAD]
+        agregado[grupo] = nombre
+        filas.append(agregado)
+    return pd.concat(filas, ignore_index=True) if filas else pd.DataFrame(columns=["intervalo", "x_promedio", "y_promedio", "registros", grupo])
+
+
 def tabla_descriptiva() -> pd.DataFrame:
     filas = [
         ("ejemplar_id", "Texto", "—", "Identificador anonimizado"),
@@ -188,6 +223,7 @@ with st.sidebar:
     variable = st.selectbox("Variable para explorar", VARIABLES, format_func=lambda x: ETIQUETAS[x])
     k_seleccionado = st.slider("k para comparar clústeres", 2, 6, 3)
     st.caption("Los datos se generan de forma sintética; no corresponden a ejemplares reales.")
+    st.caption(f"Privacidad estadística demostrativa: se muestran resultados agrupados y se suprimen grupos con menos de {UMBRAL_PRIVACIDAD} registros. No es una certificación formal de anonimato.")
 
 filtrados = datos[datos.temporada.isin(temporada_filtro)]
 
@@ -210,11 +246,15 @@ if seccion.startswith("1"):
     )
     st.subheader("Diccionario de datos")
     st.dataframe(tabla_descriptiva(), width="stretch", hide_index=True)
-    st.subheader("Vista previa de los datos crudos")
-    st.dataframe(datos.head(12), width="stretch", hide_index=True)
+    st.subheader("Registros protegidos y estadísticas agregadas")
+    st.info(
+        "La vista pública no presenta filas de ejemplares ni identificadores. "
+        "El análisis calcula estadísticas internamente y publica resúmenes agrupados. "
+        f"Las celdas con menos de {UMBRAL_PRIVACIDAD} registros se ocultan."
+    )
     st.markdown("""
     <div class="callout"><b>Protocolo ético y privacidad en fauna silvestre</b><br>
-    Este ejercicio utiliza datos sintéticos y no incluye coordenadas GPS exactas de nidos ni zonas de liberación. En un registro real, esa omisión reduce riesgos de saqueo y tráfico ilegal de especies protegidas conforme al marco aplicable, incluida la NOM-059-SEMARNAT. Los IDs de ejemplares están anonimizados; cualquier identificador de técnicos de campo también debe anonimizarse antes de analizar o compartir bitácoras. Las variables seleccionadas responden directamente a la decisión: talla y peso aproximan desarrollo, mientras temporada, asoleamiento y actividad permiten explorar patrones de manejo.</div>
+    Este ejercicio utiliza datos sintéticos y no incluye coordenadas GPS exactas de nidos ni zonas de liberación. En un registro real, esa omisión reduce riesgos de saqueo y tráfico ilegal de especies protegidas conforme al marco aplicable, incluida la NOM-059-SEMARNAT. Los identificadores se excluyen de las salidas; las estadísticas se agregan y los grupos pequeños se suprimen. En producción, el acceso a datos crudos debe restringirse a profesionales autorizados y cualquier anonimización requiere revisión del riesgo de reidentificación. Las variables seleccionadas responden directamente a la decisión: talla y peso aproximan desarrollo, mientras temporada, asoleamiento y actividad permiten explorar patrones de manejo.</div>
     """, unsafe_allow_html=True)
 
 elif seccion.startswith("2"):
@@ -222,16 +262,22 @@ elif seccion.startswith("2"):
     if filtrados.empty:
         st.warning("Selecciona al menos una temporada en la barra lateral para ver el análisis.")
         st.stop()
-    st.caption(f"Exploración de {len(filtrados)} registros según los filtros de temporada de la barra lateral.")
+    if len(filtrados) < UMBRAL_PRIVACIDAD:
+        st.warning(f"Salida suprimida: el filtro deja menos de {UMBRAL_PRIVACIDAD} registros.")
+        st.stop()
+    st.caption(f"Exploración agregada de {len(filtrados)} registros. No se muestran filas individuales.")
     num = filtrados[VARIABLES]
-    resumen = num.agg(["mean", "median", "std", "min", "max"]).T
-    resumen["rango"] = resumen["max"] - resumen["min"]
+    resumen = num.agg(["mean", "median", "std"]).T
+    resumen["percentil_5"] = num.quantile(.05)
+    resumen["percentil_95"] = num.quantile(.95)
+    resumen["rango_central_90"] = resumen["percentil_95"] - resumen["percentil_5"]
     resumen.index = [ETIQUETAS[i] for i in resumen.index]
     st.subheader("Resumen numérico dinámico")
     st.dataframe(resumen.round(2), width="stretch")
     serie = filtrados[variable].dropna()
     media, mediana = serie.mean(), serie.median()
-    desviacion, rango = serie.std(), serie.max() - serie.min()
+    desviacion = serie.std()
+    p05, p95 = serie.quantile(.05), serie.quantile(.95)
     if media > mediana:
         forma = "La media supera a la mediana; algunos valores altos desplazan el promedio hacia arriba."
     elif media < mediana:
@@ -243,44 +289,69 @@ elif seccion.startswith("2"):
         f"Para **{ETIQUETAS[variable]}**, la media es **{media:.2f} {UNIDADES[variable]}** y "
         f"la mediana es **{mediana:.2f} {UNIDADES[variable]}**. {forma} "
         f"La desviación estándar es **{desviacion:.2f} {UNIDADES[variable]}** y resume cuánto suelen apartarse los registros del promedio. "
-        f"El rango observado es **{rango:.2f} {UNIDADES[variable]}**, desde {serie.min():.2f} hasta {serie.max():.2f}."
+        f"El 90% central va de **{p05:.2f} a {p95:.2f} {UNIDADES[variable]}**; se omiten extremos individuales para reducir divulgación."
     )
     por_temporada = filtrados.groupby("temporada")[variable].median().sort_values(ascending=False)
     if len(por_temporada) > 1:
         temporada_alta, temporada_baja = por_temporada.index[0], por_temporada.index[-1]
         diferencia_mediana = por_temporada.iloc[0] - por_temporada.iloc[-1]
         st.write(
-            f"En el boxplot, la mediana de **{temporada_alta}** supera a la de **{temporada_baja}** "
+            f"En la comparación por temporada, la mediana de **{temporada_alta}** supera a la de **{temporada_baja}** "
             f"por **{diferencia_mediana:.2f} {UNIDADES[variable]}**. El histograma compara la forma y concentración "
-            "de los valores por temporada; el boxplot compara mediana, dispersión central y posibles extremos."
+            "de los valores por temporada; la gráfica resume mediana y rango intercuartílico sin puntos individuales."
         )
     else:
         st.write(
-            "El histograma muestra dónde se concentran los registros de la temporada seleccionada. "
-            "El boxplot resume su mediana, dispersión central y posibles valores extremos."
+            "El histograma agrupado muestra dónde se concentran los registros por intervalos. "
+            "La gráfica de cuartiles resume la mediana y dispersión central sin mostrar valores individuales."
         )
     izquierda, derecha = st.columns(2)
     with izquierda:
-        fig = px.histogram(filtrados, x=variable, color="temporada", marginal="rug", nbins=28,
-                           color_discrete_sequence=[VERDE_MEDIO, AMBAR], title=f"Distribución: {ETIQUETAS[variable]}")
-        st.plotly_chart(estilo(fig), width="stretch")
+        hist = resumir_por_grupo(filtrados, "temporada", variable)
+        if hist.empty:
+            st.info("Histograma suprimido: no hay intervalos con suficientes registros.")
+        else:
+            fig = px.bar(hist, x="intervalo", y="registros", color="temporada", barmode="group",
+                         color_discrete_sequence=[VERDE_MEDIO, AMBAR], title=f"Distribución agrupada: {ETIQUETAS[variable]}")
+            fig.update_xaxes(title="Intervalos cuantílicos")
+            st.plotly_chart(estilo(fig), width="stretch")
     with derecha:
-        fig = px.box(filtrados, y=variable, x="temporada", color="temporada", points="outliers",
-                     color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Boxplot por temporada")
-        st.plotly_chart(estilo(fig), width="stretch")
+        cuartiles = filtrados.groupby("temporada")[variable].agg(
+            q1=lambda s: s.quantile(.25), mediana="median", q3=lambda s: s.quantile(.75), registros="count").reset_index()
+        cuartiles = cuartiles[cuartiles.registros >= UMBRAL_PRIVACIDAD]
+        if cuartiles.empty:
+            st.info("Resumen de cuartiles suprimido: no hay temporadas con suficientes registros.")
+        else:
+            fig = go.Figure()
+            for _, fila in cuartiles.iterrows():
+                color = VERDE_MEDIO if fila.temporada == "Secas" else AMBAR
+                fig.add_trace(go.Bar(name=fila.temporada, x=[fila.q3 - fila.q1], y=[fila.temporada],
+                                     base=[fila.q1], orientation="h", marker_color=color))
+                fig.add_trace(go.Scatter(x=[fila.mediana], y=[fila.temporada], mode="markers",
+                                         name=f"Mediana · {fila.temporada}",
+                                         marker=dict(color="#222222", size=11), showlegend=False,
+                                         hovertemplate="Mediana agregada: %{x:.2f}<extra></extra>"))
+            fig.update_layout(title="Mediana y rango intercuartílico por temporada", barmode="overlay")
+            fig.update_xaxes(title=UNIDADES[variable])
+            st.plotly_chart(estilo(fig), width="stretch")
     q1, q3 = serie.quantile(.25), serie.quantile(.75)
     iqr = q3 - q1
     atipicos = filtrados[(filtrados[variable] < q1 - 1.5*iqr) | (filtrados[variable] > q3 + 1.5*iqr)]
     st.subheader("Anomalías detectadas: regla de Tukey")
-    st.write(f"Límites: **{q1-1.5*iqr:.2f}** a **{q3+1.5*iqr:.2f}** {UNIDADES[variable]} · **{len(atipicos)}** registros atípicos.")
-    if not atipicos.empty:
-        st.dataframe(atipicos[["ejemplar_id", "temporada", variable]], width="stretch", hide_index=True)
+    if len(atipicos) < UMBRAL_PRIVACIDAD:
+        st.write(f"Límites de Tukey calculados. El conteo de atípicos se suprime porque es menor que {UMBRAL_PRIVACIDAD}; no se publican IDs ni valores individuales.")
+    else:
+        st.write(f"Límites: **{q1-1.5*iqr:.2f}** a **{q3+1.5*iqr:.2f}** {UNIDADES[variable]} · **{len(atipicos)}** registros atípicos (conteo agregado).")
     st.caption("Los valores extremos simulados representan posibles errores de báscula o captura de campo; conviene verificar el registro con bitácora antes de tomar decisiones individuales.")
     st.subheader("Comparación Secas vs. Lluvias")
     comparacion = datos.groupby("temporada")[VARIABLES].agg(["mean", "median", "count"])
+    comparacion = comparacion.loc[comparacion[VARIABLES[0]]["count"] >= UMBRAL_PRIVACIDAD]
     st.dataframe(comparacion.round(2), width="stretch")
-    fig = px.box(datos, x="temporada", y="indice_actividad", color="temporada", points="all",
-                 color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Actividad por temporada")
+    actividad_resumida = datos.groupby("temporada").indice_actividad.agg(
+        media="mean", mediana="median", registros="count").reset_index()
+    actividad_resumida = actividad_resumida[actividad_resumida.registros >= UMBRAL_PRIVACIDAD]
+    fig = px.bar(actividad_resumida, x="temporada", y="mediana", color="temporada",
+                 color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Mediana agregada de actividad por temporada")
     st.plotly_chart(estilo(fig), width="stretch")
     medias = datos.groupby("temporada").indice_actividad.mean()
     mayor = medias.idxmax()
@@ -294,19 +365,19 @@ elif seccion.startswith("3"):
         antes, despues = datos[col], datos_limpios[col]
         filas.append({"Variable": ETIQUETAS[col], "Nulos antes": int(antes.isna().sum()), "Nulos después": int(despues.isna().sum()),
                       "Media antes": antes.mean(), "Media después": despues.mean(), "DE antes": antes.std(), "DE después": despues.std(),
-                      "Máx. antes": antes.max(), "Máx. después": despues.max()})
+                      "P95 antes": antes.quantile(.95), "P95 después": despues.quantile(.95)})
     comparativa = pd.DataFrame(filas)
     st.subheader("Comparativa antes vs. después")
     st.dataframe(comparativa.round(2), width="stretch", hide_index=True)
     # Cada panel usa una estadística distinta; así se ven los cambios en media,
     # dispersión y máximo sin mezclar escalas entre cm, gramos y horas.
     fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Máximo"])
-    stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Máximo", "max")]
+    stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Percentil 95", "p95")]
     cols_bio = ["longitud_cm", "peso_gramos", "horas_asoleamiento"]
     for col, color in zip(cols_bio, [VERDE_MEDIO, AMBAR, TIERRA]):
         for panel, (nombre, metrica) in enumerate(stats_plot, start=1):
-            antes_val = getattr(datos[col], metrica)()
-            despues_val = getattr(datos_limpios[col], metrica)()
+            antes_val = datos[col].quantile(.95) if metrica == "p95" else getattr(datos[col], metrica)()
+            despues_val = datos_limpios[col].quantile(.95) if metrica == "p95" else getattr(datos_limpios[col], metrica)()
             fig.add_trace(go.Bar(name=f"{ETIQUETAS[col]} · antes", x=["Antes"], y=[antes_val],
                                  marker_color=color, opacity=.48, showlegend=(panel == 1)), row=1, col=panel)
             fig.add_trace(go.Bar(name=f"{ETIQUETAS[col]} · después", x=["Después"], y=[despues_val],
@@ -315,8 +386,7 @@ elif seccion.startswith("3"):
     st.plotly_chart(estilo(fig), width="stretch")
     st.write("Límites Tukey aplicados:", pd.DataFrame(limites_tukey).T.round(2))
     st.caption("`longitud_z` y `peso_z` en la tabla preparada son las variables estandarizadas; las columnas biométricas conservan unidades originales tras imputación y capping.")
-    with st.expander("Ver datos preparados"):
-        st.dataframe(datos_limpios, width="stretch", hide_index=True)
+    st.info("Los registros preparados no se exponen en la vista pública; aquí se presentan transformaciones y estadísticas agregadas.")
 
 elif seccion.startswith("4"):
     st.header("4. Análisis inferencial")
@@ -384,18 +454,27 @@ elif seccion.startswith("4"):
         f"El modelo resume **{modelo.score(x, y):.1%}** de la variación observada (R²). "
         f"Con α=0.05, el valor p { 'aporta evidencia de asociación lineal' if pearson.pvalue < .05 else 'no aporta evidencia suficiente de asociación lineal' } en estos datos simulados."
     )
-    fig = px.scatter(pares, x="horas_asoleamiento", y="indice_actividad", color="temporada", opacity=.72,
-                     color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Relación entre asoleamiento y actividad")
+    pares_graficables = resumir_pares_privado(pares, "temporada", "horas_asoleamiento", "indice_actividad")
+    fig = px.scatter(pares_graficables, x="x_promedio", y="y_promedio", color="temporada",
+                     color_discrete_sequence=[VERDE_MEDIO, AMBAR], title="Relación agregada entre asoleamiento y actividad")
+    fig.update_traces(marker=dict(size=11))
     xs = np.linspace(pares.horas_asoleamiento.min(), pares.horas_asoleamiento.max(), 100)
     fig.add_trace(go.Scatter(x=xs, y=modelo.predict(xs.reshape(-1, 1)), mode="lines", name="Tendencia lineal",
                              line=dict(color=TIERRA, width=3)))
     st.plotly_chart(estilo(fig), width="stretch")
     diagnosticos = make_subplots(rows=1, cols=2, subplot_titles=["Residuos frente a valores ajustados", "Distribución de residuos"])
-    diagnosticos.add_trace(go.Scatter(x=predichos, y=residuos, mode="markers", name="Residuos",
-                                      marker=dict(color=VERDE_MEDIO, opacity=.65)), row=1, col=1)
+    residuos_df = pd.DataFrame({"grupo": "Todos", "ajustado": predichos, "residuo": residuos})
+    residuos_agregados = resumir_pares_privado(residuos_df, "grupo", "ajustado", "residuo")
+    diagnosticos.add_trace(go.Scatter(x=residuos_agregados.x_promedio, y=residuos_agregados.y_promedio,
+                                      mode="markers", name="Promedio por intervalo",
+                                      marker=dict(color=VERDE_MEDIO, size=10)), row=1, col=1)
     diagnosticos.add_hline(y=0, line_dash="dash", line_color=TIERRA, row=1, col=1)
-    diagnosticos.add_trace(go.Histogram(x=residuos, nbinsx=24, name="Residuos",
-                                        marker_color=AMBAR), row=1, col=2)
+    residuos_intervalos = pd.qcut(residuos, q=max(1, len(residuos) // UMBRAL_PRIVACIDAD), duplicates="drop")
+    hist_residuos = pd.Series(residuos_intervalos).value_counts(sort=False).rename_axis("intervalo").reset_index(name="registros")
+    hist_residuos = hist_residuos[hist_residuos.registros >= UMBRAL_PRIVACIDAD]
+    hist_residuos["etiqueta"] = [f"Intervalo {i + 1}" for i in range(len(hist_residuos))]
+    diagnosticos.add_trace(go.Bar(x=hist_residuos.etiqueta, y=hist_residuos.registros,
+                                  name="Residuos agrupados", marker_color=AMBAR), row=1, col=2)
     diagnosticos.update_layout(title="Diagnóstico visual de la regresión", showlegend=False, height=390)
     st.plotly_chart(estilo(diagnosticos), width="stretch")
     p_residuos = "<0.001" if normalidad_residuos.pvalue < .001 else f"{normalidad_residuos.pvalue:.3f}"
@@ -411,7 +490,8 @@ elif seccion.startswith("4"):
         "En el gráfico de residuos, busca una nube alrededor de cero sin curva ni cambio marcado de amplitud; "
         "el histograma ayuda a revisar si los residuos son aproximadamente simétricos. "
         "La independencia también depende del diseño y no queda demostrada por estas gráficas. "
-        "Estas comprobaciones son diagnósticos, no demuestran que se cumplan los supuestos."
+        "Estas comprobaciones son diagnósticos, no demuestran que se cumplan los supuestos. "
+        "La gráfica muestra promedios por intervalos con el umbral mínimo de privacidad; no puntos individuales."
     )
     st.markdown("<div class='callout'><b>Limitaciones:</b> correlación no implica causalidad. En un reptil ectotermo, humedad, disponibilidad de alimento, parásitos, estado reproductivo y manejo también pueden influir en la actividad. La simulación sirve para enseñar el método, no para prescribir acciones clínicas.</div>", unsafe_allow_html=True)
 
@@ -426,14 +506,7 @@ elif seccion.startswith("5"):
     st.write(f"La evaluación solicita k={k_seleccionado}; silueta para esta alternativa: **{sil_sel:.3f}**. El valor óptimo entre 2 y 6 por silueta es **k={int(evaluacion.loc[evaluacion.silueta.idxmax(), 'k'])}**.")
     if k_seleccionado != int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"]):
         st.subheader(f"Vista comparativa de la alternativa k={k_seleccionado}")
-        comparacion_k = datos_limpios[["longitud_cm", "peso_gramos"]].copy()
-        comparacion_k["grupo"] = [f"Grupo {n+1}" for n in etiquetas]
-        centros_k = scaler.inverse_transform(seleccionado.cluster_centers_)
-        fig_k = px.scatter(comparacion_k, x="longitud_cm", y="peso_gramos", color="grupo", opacity=.65,
-                           title="Asignación alternativa en unidades originales")
-        fig_k.add_trace(go.Scatter(x=centros_k[:, 0], y=centros_k[:, 1], mode="markers", name="Centroides",
-                                   marker=dict(symbol="x", size=15, color="#222222", line=dict(width=3))))
-        st.plotly_chart(estilo(fig_k), width="stretch")
+        st.info("La alternativa se calcula internamente, pero no se muestran puntos de ejemplares. La tabla de segmentos aplica el mismo umbral de privacidad.")
     fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
     kopt = int(evaluacion.loc[evaluacion.silueta.idxmax(), "k"])
     fig.add_trace(go.Scatter(x=[kopt], y=[evaluacion.loc[evaluacion.k.eq(kopt), "silueta"].iloc[0]], mode="markers", marker=dict(size=14, color=AMBAR), name="k óptimo"))
@@ -447,16 +520,6 @@ elif seccion.startswith("5"):
     nombres = [PERFILES[min(i, 2)] if k_optimo == 3 else f"Grupo {i+1}" for i in range(k_optimo)]
     mapa = {int(cluster): nombres[pos] for pos, cluster in enumerate(orden)}
     asignadas = np.array([mapa[int(cluster)] for cluster in modelo_final.labels_])
-    plot_df = datos_limpios[["longitud_cm", "peso_gramos"]].copy()
-    plot_df["segmento"] = asignadas
-    cdf = pd.DataFrame(centros[orden], columns=["longitud_cm", "peso_gramos"])
-    cdf["segmento"] = nombres
-    fig = px.scatter(plot_df, x="longitud_cm", y="peso_gramos", color="segmento", opacity=.65,
-                     color_discrete_sequence=PALETA + ["#668B75", "#B68A57", "#667B85"], title="Perfiles biométricos y centroides (unidades reales)")
-    fig.add_trace(go.Scatter(x=cdf.longitud_cm, y=cdf.peso_gramos, mode="markers", name="Centroides",
-                             marker=dict(symbol="x", size=17, color="#222222", line=dict(width=3))))
-    st.plotly_chart(estilo(fig), width="stretch")
-    st.caption("Los centroides se transformaron de vuelta a centímetros y gramos con `inverse_transform`.")
     if k_optimo == 3:
         perfil = datos_limpios.assign(segmento=asignadas).groupby("segmento").agg(
             ejemplares=("ejemplar_id", "count"), longitud_media_cm=("longitud_cm", "mean"),
@@ -467,8 +530,25 @@ elif seccion.startswith("5"):
             ejemplares=("ejemplar_id", "count"), longitud_media_cm=("longitud_cm", "mean"),
             peso_medio_g=("peso_gramos", "mean"), actividad_media=("indice_actividad", "mean")).reset_index()
         perfil["Acción de manejo"] = "Validar biometría y asignar protocolo veterinario según etapa de desarrollo."
+    perfil = perfil.sort_values("longitud_media_cm").reset_index(drop=True)
+    perfil_publico = perfil.loc[perfil.ejemplares >= UMBRAL_PRIVACIDAD].copy()
+    if not perfil_publico.empty:
+        fig = px.scatter(perfil_publico, x="longitud_media_cm", y="peso_medio_g", color="segmento",
+                         size="ejemplares", text="segmento",
+                         color_discrete_sequence=PALETA + ["#668B75", "#B68A57", "#667B85"],
+                         title="Promedios biométricos por segmento publicable")
+        fig.update_traces(marker=dict(sizemin=14), textposition="top center")
+        st.plotly_chart(estilo(fig), width="stretch")
+    st.caption(f"Se muestran promedios de segmento solo cuando n ≥ {UMBRAL_PRIVACIDAD}; no se grafican ejemplares individuales.")
+    ocultos = int((perfil.ejemplares < UMBRAL_PRIVACIDAD).sum())
+    mascara_oculta = perfil.ejemplares < UMBRAL_PRIVACIDAD
+    perfil.loc[mascara_oculta, ["longitud_media_cm", "peso_medio_g", "actividad_media", "Acción de manejo"]] = "Suprimido (<10)"
+    perfil.loc[mascara_oculta, "segmento"] = "Grupo suprimido"
+    perfil.loc[mascara_oculta, "ejemplares"] = "<10 (suprimido)"
     st.subheader("Perfilamiento y acción operativa")
-    st.dataframe(perfil.round(2), width="stretch", hide_index=True)
+    st.dataframe(perfil, width="stretch", hide_index=True)
+    if ocultos:
+        st.caption(f"{ocultos} segmento(s) suprimido(s) por tener menos de {UMBRAL_PRIVACIDAD} registros.")
     st.caption("La barra lateral permite comparar un k alternativo; el gráfico final y los perfiles ejecutivos mantienen el k elegido por el criterio de silueta.")
 
 else:
