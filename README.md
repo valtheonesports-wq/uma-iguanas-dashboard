@@ -16,29 +16,13 @@ Para explicarlo: una silueta más alta indica que, en promedio, los registros es
 
 ### U6 · Dashboard, narrativa y recomendación
 
-La navegación divide el análisis en seis módulos académicos: situación y ética; exploración; limpieza; inferencia; K-means; y recomendaciones. En la barra lateral se pueden filtrar temporadas, escoger una variable y cambiar k para comparar. El último módulo presenta una secuencia de situación, hallazgos y plan priorizado, seguida de un simulador de presupuesto, costo por ejemplar y supervivencia esperada por segmento. La séptima página es un área profesional protegida, separada de la demo pública.
+La navegación divide el análisis en seis módulos académicos: situación y ética; exploración; limpieza; inferencia; K-means; y recomendaciones. En la barra lateral se pueden filtrar temporadas, escoger una variable y cambiar k para comparar. El último módulo presenta una secuencia de situación, hallazgos y plan priorizado, seguida de un simulador de presupuesto, costo por ejemplar y supervivencia esperada por segmento. La séptima página es una demostración ficticia de privacidad, separada de la demo académica principal.
 
 ## Privacidad estadística demostrativa
 
 La interfaz pública evita publicar filas de ejemplares, identificadores y coordenadas precisas. Los histogramas, diagnósticos y gráficas bivariadas se muestran en intervalos agrupados. Los segmentos de K-means con **menos de 10 registros** no publican conteos exactos, promedios ni centroides; sus métricas se suprimen. En descriptiva se muestran percentiles centrales en lugar de extremos individuales. El umbral es una regla didáctica fija para este prototipo, no un estándar universal ni una garantía de anonimato.
 
-La página 7 implementa autenticación OIDC con Google y autorización por lista de correos verificados, configurada exclusivamente en Streamlit Secrets. El acceso queda cerrado hasta cargar una configuración válida. La carga acepta solo CSV con las columnas `temporada`, `longitud_cm`, `peso_gramos`, `horas_asoleamiento` e `indice_actividad`; rechaza identificadores, coordenadas y columnas adicionales. Los archivos se procesan en la sesión, no se escriben a DuckDB ni al repositorio, y la página muestra únicamente promedios agrupados cuando cada grupo tiene al menos diez registros. No ofrece descarga de filas.
-
-Para activar el acceso protegido, registra un cliente OIDC de Google con esta URI de retorno: `https://uma-iguanas-dashboard-8rxsqx6dubvyapp9rq9yclv.streamlit.app/oauth2callback`. En Streamlit Cloud, abre **Manage app → Settings → Secrets** y configura:
-
-```toml
-[auth]
-redirect_uri = "https://uma-iguanas-dashboard-8rxsqx6dubvyapp9rq9yclv.streamlit.app/oauth2callback"
-cookie_secret = "GENERAR_UN_SECRETO_ALEATORIO_LARGO"
-client_id = "CLIENT_ID_DE_GOOGLE"
-client_secret = "CLIENT_SECRET_DE_GOOGLE"
-server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
-
-[access]
-allowed_emails = ["profesional@institucion.mx"]
-```
-
-Reemplaza los marcadores por secretos reales, añade únicamente correos profesionales autorizados y guarda el contenido en Streamlit Secrets, nunca en GitHub. Esta separación es una demostración académica: antes de operar con información sensible de campo hay que validar políticas del alojamiento, ciclo de vida de las cargas, autorización institucional, respaldos, cifrado y el riesgo de reidentificación de los resultados.
+La página 7 simula dos vistas con registros sintéticos: una pública con agregados y otra profesional que muestra una pequeña muestra de filas ficticias tras ingresar el código de exposición `UMA-DEMO-2026`. **El acceso y código son ficticios y públicos; no protegen datos reales ni deben presentarse como autenticación efectiva.** Sirven para explicar el principio de mínimo acceso. Con información real se necesitarían autenticación OIDC, autorización institucional, almacenamiento privado y revisión del riesgo de reidentificación antes de publicar agregados.
 
 El simulador es un escenario didáctico. Sus costos, porcentajes y supervivencias son supuestos editables, no estimaciones validadas para campo. Las recomendaciones se deben contrastar con bitácoras, personal veterinario y datos reales antes de usarse en una UMA.
 
@@ -56,11 +40,11 @@ DuckDB genera **240 registros sintéticos en memoria**, balanceados en tres perf
 | U4 | Prueba t con IC del 95%, correlación de Pearson, regresión lineal y diagnósticos de residuos |
 | U5 | K-means, selección de k por silueta, perfiles y acciones de manejo |
 | U6 | Storytelling, recomendación y simulador interactivo de conservación |
-| Área protegida | Google OIDC, lista de correos autorizados, CSV con esquema cerrado y resúmenes con umbral mínimo |
+| Privacidad (demo) | Comparación visual de vista pública agregada y vista profesional ficticia con muestra sintética |
 
 ## Pruebas y ajustes del prototipo
 
-La aplicación se revisó previamente en los seis módulos con `streamlit.testing.v1.AppTest` y no reportó excepciones. La interfaz usa un tema claro con contraste legible. Las interacciones principales son el filtro de temporada, la selección de variable, el selector de k y los controles del simulador. Esta actualización añade supresión de segmentos pequeños y reemplaza gráficos de registros individuales por agregados. La página protegida requiere configurar OIDC y correos permitidos en Streamlit Secrets antes de procesar archivos.
+La aplicación se revisó previamente en los seis módulos con `streamlit.testing.v1.AppTest` y no reportó excepciones. La interfaz usa un tema claro con contraste legible. Las interacciones principales son el filtro de temporada, la selección de variable, el selector de k y los controles del simulador. Esta actualización añade supresión de segmentos pequeños y reemplaza gráficos de registros individuales por agregados. La página de privacidad muestra el contraste didáctico usando exclusivamente datos sintéticos.
 
 ## Ejecutar localmente
 
