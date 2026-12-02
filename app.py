@@ -543,6 +543,13 @@ elif seccion.startswith("5"):
             st.caption(f"{ocultos_alt} grupo(s) de la alternativa se suprimen por tener menos de {UMBRAL_PRIVACIDAD} registros.")
     fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
     fig.add_trace(go.Scatter(x=[kopt], y=[evaluacion.loc[evaluacion.k.eq(kopt), "silueta"].iloc[0]], mode="markers", marker=dict(size=14, color=AMBAR), name="k óptimo"))
+    if k_seleccionado != kopt:
+        fig.add_trace(go.Scatter(
+            x=[k_seleccionado],
+            y=[evaluacion.loc[evaluacion.k.eq(k_seleccionado), "silueta"].iloc[0]],
+            mode="markers", marker=dict(size=13, color=VERDE, symbol="diamond"),
+            name="k seleccionado",
+        ))
     st.plotly_chart(estilo(fig), width="stretch")
     st.caption("K-Means definitivo usa el k que maximiza silueta. Para este caso didáctico se espera recuperar tres perfiles latentes; revise la curva y el tamaño de cada segmento.")
     # Ajuste final a k óptimo y recuperación explícita de centroides en unidades reales.
