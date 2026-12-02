@@ -37,11 +37,11 @@ ACCIONES = {
     "Adultos Reproductores (Pie de Cría)": "Resguardo prioritario en área de anidación y monitoreo veterinario reproductivo.",
 }
 VARIABLES = ["longitud_cm", "peso_gramos", "horas_asoleamiento", "indice_actividad"]
-UNIDADES = {"longitud_cm": "cm LHC", "peso_gramos": "g", "horas_asoleamiento": "h/día", "indice_actividad": "puntos (0–100)"}
+UNIDADES = {"longitud_cm": "cm", "peso_gramos": "g", "horas_asoleamiento": "h/día", "indice_actividad": "puntos (0–100)"}
 UMBRAL_PRIVACIDAD = 10
 CODIGO_DEMO_PROFESIONAL = "UMA-DEMO-2026"
 ETIQUETAS = {
-    "longitud_cm": "Longitud hocico-cloaca (cm)",
+    "longitud_cm": "Largo desde la cabeza hasta la base de la cola (cm)",
     "peso_gramos": "Peso corporal (g)",
     "horas_asoleamiento": "Asoleamiento (h/día)",
     "indice_actividad": "Índice de actividad",
@@ -186,7 +186,7 @@ def tabla_descriptiva() -> pd.DataFrame:
     filas = [
         ("Identificador del ejemplar", "Texto", "—", "Identificador anonimizado"),
         ("Temporada", "Categórico", "—", "Factor ambiental"),
-        (ETIQUETAS["longitud_cm"], "Numérico continuo", "cm LHC", "Biometría / segmentación"),
+        (ETIQUETAS["longitud_cm"], "Numérico continuo", "cm", "Biometría / segmentación"),
         ("Peso corporal", "Numérico continuo", "g", "Biometría / segmentación"),
         ("Horas de asoleamiento", "Numérico continuo", "h/día", "Exposición ambiental"),
         ("Índice de actividad", "Numérico continuo", "0–100", "Respuesta conductual"),
