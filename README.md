@@ -20,7 +20,7 @@ La navegación divide el análisis en seis módulos académicos: situación y é
 
 ## Privacidad estadística demostrativa
 
-La interfaz pública evita publicar filas de ejemplares, identificadores y coordenadas precisas. Los histogramas, diagnósticos y gráficas bivariadas se muestran en intervalos agrupados. Los grupos de K-medias con **menos de 10 registros** no publican conteos exactos, promedios ni centros; sus métricas se suprimen. En descriptiva se muestran percentiles centrales en lugar de extremos individuales. El umbral es una regla didáctica fija para este prototipo, no un estándar universal ni una garantía de anonimato.
+La interfaz pública evita publicar filas de ejemplares, identificadores y coordenadas precisas. Los histogramas, diagnósticos y gráficas bivariadas se muestran en intervalos agrupados. Los grupos de K-medias con **menos de 10 registros** no publican conteos exactos, promedios ni centros; sus métricas se suprimen. En descriptiva se muestran límites que abarcan el 90 % central en lugar de extremos individuales. El umbral es una regla didáctica fija para este prototipo, no un estándar universal ni una garantía de anonimato.
 
 La página 7 simula dos vistas con registros sintéticos: una pública con agregados y otra profesional que muestra una pequeña muestra de filas ficticias tras ingresar el código de exposición `UMA-DEMO-2026`. **El acceso y código son ficticios y públicos; no protegen datos reales ni deben presentarse como autenticación efectiva.** Sirven para explicar el principio de mínimo acceso. Con información real se necesitarían autenticación OIDC, autorización institucional, almacenamiento privado y revisión del riesgo de reidentificación antes de publicar agregados.
 
@@ -35,7 +35,7 @@ DuckDB genera **240 registros sintéticos en memoria**, balanceados en tres perf
 | Unidad | Qué muestra |
 | --- | --- |
 | U1 | Pregunta de decisión, diccionario de variables, fuente sintética, protocolo ético y divulgación estadística agregada |
-| U2 | Media, mediana, desviación estándar, percentiles centrales, histogramas agrupados, cuartiles agregados y comparación estacional |
+| U2 | Media, mediana, desviación estándar, límites del 90 % central, histogramas agrupados, cuartiles agregados y comparación estacional |
 | U3 | Imputación, recorte de Tukey, puntuación z y comparación agregada antes/después sin filas crudas |
 | U4 | Prueba t con IC del 95%, correlación de Pearson, regresión lineal y diagnósticos de residuos |
 | U5 | K-medias, selección de k por silueta, perfiles y acciones de manejo |

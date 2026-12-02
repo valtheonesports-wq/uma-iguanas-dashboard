@@ -278,8 +278,8 @@ elif seccion.startswith("2"):
         "mean": "Media",
         "median": "Mediana",
         "std": "Desviación estándar",
-        "percentil_5": "Percentil 5",
-        "percentil_95": "Percentil 95",
+        "percentil_5": "Límite inferior (5 %)",
+        "percentil_95": "Límite superior (95 %)",
         "rango_central_90": "Rango central (90 %)",
     })
     st.subheader("Resumen numérico dinámico")
@@ -299,7 +299,7 @@ elif seccion.startswith("2"):
         f"Para **{ETIQUETAS[variable]}**, la media es **{media:.2f} {UNIDADES[variable]}** y "
         f"la mediana es **{mediana:.2f} {UNIDADES[variable]}**. {forma} "
         f"La desviación estándar es **{desviacion:.2f} {UNIDADES[variable]}** y resume cuánto suelen apartarse los registros del promedio. "
-        f"El 90% central va de **{p05:.2f} a {p95:.2f} {UNIDADES[variable]}**; se omiten extremos individuales para reducir divulgación."
+        f"Entre el límite inferior (5 %) y el superior (95 %) queda el 90 % central: **{p05:.2f} a {p95:.2f} {UNIDADES[variable]}**. Se omiten extremos individuales para reducir divulgación."
     )
     por_temporada = filtrados.groupby("temporada")[variable].median().sort_values(ascending=False)
     if len(por_temporada) > 1:
@@ -381,14 +381,14 @@ elif seccion.startswith("3"):
         antes, despues = datos[col], datos_limpios[col]
         filas.append({"Variable": ETIQUETAS[col], "Datos faltantes antes": int(antes.isna().sum()), "Datos faltantes después": int(despues.isna().sum()),
                       "Media antes": antes.mean(), "Media después": despues.mean(), "Desviación estándar antes": antes.std(), "Desviación estándar después": despues.std(),
-                      "Percentil 95 antes": antes.quantile(.95), "Percentil 95 después": despues.quantile(.95)})
+                      "Límite superior (95 %) antes": antes.quantile(.95), "Límite superior (95 %) después": despues.quantile(.95)})
     comparativa = pd.DataFrame(filas)
     st.subheader("Comparativa antes vs. después")
     st.dataframe(comparativa.round(2), width="stretch", hide_index=True)
     # Cada panel usa una estadística distinta; así se ven los cambios en media,
     # dispersión y máximo sin mezclar escalas entre cm, gramos y horas.
-    fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Percentil 95"])
-    stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Percentil 95", "p95")]
+    fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Límite superior (95 %)"])
+    stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Límite superior (95 %)", "p95")]
     cols_bio = ["longitud_cm", "peso_gramos", "horas_asoleamiento"]
     for col, color in zip(cols_bio, [VERDE_MEDIO, AMBAR, TIERRA]):
         for panel, (nombre, metrica) in enumerate(stats_plot, start=1):
