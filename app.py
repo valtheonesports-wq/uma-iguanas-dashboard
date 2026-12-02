@@ -184,12 +184,12 @@ def resumir_pares_privado(datos: pd.DataFrame, grupo: str, x: str, y: str) -> pd
 
 def tabla_descriptiva() -> pd.DataFrame:
     filas = [
-        ("ejemplar_id", "Texto", "—", "Identificador anonimizado"),
-        ("temporada", "Categórico", "—", "Factor ambiental"),
-        ("longitud_cm", "Numérico continuo", "cm LHC", "Biometría / segmentación"),
-        ("peso_gramos", "Numérico continuo", "g", "Biometría / segmentación"),
-        ("horas_asoleamiento", "Numérico continuo", "h/día", "Exposición ambiental"),
-        ("indice_actividad", "Numérico continuo", "0–100", "Respuesta conductual"),
+        ("Identificador del ejemplar", "Texto", "—", "Identificador anonimizado"),
+        ("Temporada", "Categórico", "—", "Factor ambiental"),
+        (ETIQUETAS["longitud_cm"], "Numérico continuo", "cm LHC", "Biometría / segmentación"),
+        ("Peso corporal", "Numérico continuo", "g", "Biometría / segmentación"),
+        ("Horas de asoleamiento", "Numérico continuo", "h/día", "Exposición ambiental"),
+        ("Índice de actividad", "Numérico continuo", "0–100", "Respuesta conductual"),
     ]
     return pd.DataFrame(filas, columns=["Variable", "Tipo", "Unidad", "Rol analítico"])
 
@@ -216,14 +216,14 @@ with st.sidebar:
     st.title("Navegación")
     seccion = st.radio("Módulos", [
         "1 · Situación, datos y ética", "2 · Estadística exploratoria", "3 · Preparación y limpieza",
-        "4 · Análisis inferencial", "5 · Segmentación K-Means", "6 · Recomendaciones ejecutivas",
+        "4 · Análisis inferencial", "5 · Segmentación por grupos", "6 · Recomendaciones ejecutivas",
         "7 · Área profesional (protegida)",
     ])
     st.divider()
     st.subheader("Filtros interactivos")
     temporada_filtro = st.multiselect("Temporada", ["Secas", "Lluvias"], default=["Secas", "Lluvias"])
     variable = st.selectbox("Variable para explorar", VARIABLES, format_func=lambda x: ETIQUETAS[x])
-    k_seleccionado = st.slider("k para comparar clústeres", 2, 6, 3)
+    k_seleccionado = st.slider("Cantidad de grupos para comparar (k)", 2, 6, 3)
     st.caption("Los datos se generan de forma sintética; no corresponden a ejemplares reales.")
     st.caption(f"Privacidad estadística demostrativa: se muestran resultados agrupados y se suprimen grupos con menos de {UMBRAL_PRIVACIDAD} registros. No es una certificación formal de anonimato.")
 
@@ -274,6 +274,14 @@ elif seccion.startswith("2"):
     resumen["percentil_95"] = num.quantile(.95)
     resumen["rango_central_90"] = resumen["percentil_95"] - resumen["percentil_5"]
     resumen.index = [ETIQUETAS[i] for i in resumen.index]
+    resumen = resumen.rename(columns={
+        "mean": "Media",
+        "median": "Mediana",
+        "std": "Desviación estándar",
+        "percentil_5": "Percentil 5",
+        "percentil_95": "Percentil 95",
+        "rango_central_90": "Rango central (90 %)",
+    })
     st.subheader("Resumen numérico dinámico")
     st.dataframe(resumen.round(2), width="stretch")
     serie = filtrados[variable].dropna()
@@ -345,9 +353,15 @@ elif seccion.startswith("2"):
     else:
         st.write(f"Límites: **{q1-1.5*iqr:.2f}** a **{q3+1.5*iqr:.2f}** {UNIDADES[variable]} · **{len(atipicos)}** registros atípicos (conteo agregado).")
     st.caption("Los valores extremos simulados representan posibles errores de báscula o captura de campo; conviene verificar el registro con bitácora antes de tomar decisiones individuales.")
-    st.subheader("Comparación Secas vs. Lluvias")
+    st.subheader("Comparación entre secas y lluvias")
     comparacion = datos.groupby("temporada")[VARIABLES].agg(["mean", "median", "count"])
     comparacion = comparacion.loc[comparacion[VARIABLES[0]]["count"] >= UMBRAL_PRIVACIDAD]
+    titulos_estadisticas = {"mean": "Media", "median": "Mediana", "count": "Cantidad de registros"}
+    comparacion.columns = pd.MultiIndex.from_tuples([
+        (ETIQUETAS[nombre_variable], titulos_estadisticas[estadistica])
+        for nombre_variable, estadistica in comparacion.columns
+    ], names=["Variable", "Medida"])
+    comparacion.index.name = "Temporada"
     st.dataframe(comparacion.round(2), width="stretch")
     actividad_resumida = datos.groupby("temporada").indice_actividad.agg(
         media="mean", mediana="median", registros="count").reset_index()
@@ -361,19 +375,19 @@ elif seccion.startswith("2"):
 
 elif seccion.startswith("3"):
     st.header("3. Preparación y limpieza de datos")
-    st.markdown("1. **Imputación por mediana:** resiste valores extremos y conserva registros con pesaje o sensor faltante.  2. **Capping Tukey:** limita extremos plausibles de error sin eliminar observaciones biológicas.  3. **Z-score:** pone cm y gramos en escalas comparables para distancias euclidianas.")
+    st.markdown("1. **Imputación por mediana:** resiste valores extremos y conserva registros con pesaje o sensor faltante.  2. **Recorte según Tukey:** limita extremos plausibles de error sin eliminar observaciones biológicas.  3. **Puntuación z:** pone centímetros y gramos en escalas comparables para calcular distancias.")
     filas = []
     for col in ["longitud_cm", "peso_gramos", "horas_asoleamiento"]:
         antes, despues = datos[col], datos_limpios[col]
-        filas.append({"Variable": ETIQUETAS[col], "Nulos antes": int(antes.isna().sum()), "Nulos después": int(despues.isna().sum()),
-                      "Media antes": antes.mean(), "Media después": despues.mean(), "DE antes": antes.std(), "DE después": despues.std(),
-                      "P95 antes": antes.quantile(.95), "P95 después": despues.quantile(.95)})
+        filas.append({"Variable": ETIQUETAS[col], "Datos faltantes antes": int(antes.isna().sum()), "Datos faltantes después": int(despues.isna().sum()),
+                      "Media antes": antes.mean(), "Media después": despues.mean(), "Desviación estándar antes": antes.std(), "Desviación estándar después": despues.std(),
+                      "Percentil 95 antes": antes.quantile(.95), "Percentil 95 después": despues.quantile(.95)})
     comparativa = pd.DataFrame(filas)
     st.subheader("Comparativa antes vs. después")
     st.dataframe(comparativa.round(2), width="stretch", hide_index=True)
     # Cada panel usa una estadística distinta; así se ven los cambios en media,
     # dispersión y máximo sin mezclar escalas entre cm, gramos y horas.
-    fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Máximo"])
+    fig = make_subplots(rows=1, cols=3, subplot_titles=["Media", "Desviación estándar", "Percentil 95"])
     stats_plot = [("Media", "mean"), ("Desviación estándar", "std"), ("Percentil 95", "p95")]
     cols_bio = ["longitud_cm", "peso_gramos", "horas_asoleamiento"]
     for col, color in zip(cols_bio, [VERDE_MEDIO, AMBAR, TIERRA]):
@@ -384,10 +398,17 @@ elif seccion.startswith("3"):
                                  marker_color=color, opacity=.48, showlegend=(panel == 1)), row=1, col=panel)
             fig.add_trace(go.Bar(name=f"{ETIQUETAS[col]} · después", x=["Después"], y=[despues_val],
                                  marker_color=color, showlegend=(panel == 1)), row=1, col=panel)
-    fig.update_layout(barmode="group", title="Cambios tras imputación, capping y estandarización", height=430)
+    fig.update_layout(barmode="group", title="Cambios tras imputación, recorte de extremos y estandarización", height=430)
     st.plotly_chart(estilo(fig), width="stretch")
-    st.write("Límites Tukey aplicados:", pd.DataFrame(limites_tukey).T.round(2))
-    st.caption("`longitud_z` y `peso_z` en la tabla preparada son las variables estandarizadas; las columnas biométricas conservan unidades originales tras imputación y capping.")
+    limites_visibles = pd.DataFrame(limites_tukey).T.rename(columns={
+        "mediana": "Mediana usada para imputar",
+        "inferior": "Límite inferior",
+        "superior": "Límite superior",
+    })
+    limites_visibles.index = [ETIQUETAS[variable] for variable in limites_visibles.index]
+    limites_visibles.index.name = "Variable"
+    st.write("Límites de Tukey aplicados:", limites_visibles.round(2))
+    st.caption("Las puntuaciones z de longitud y peso son las variables estandarizadas; las columnas biométricas conservan sus unidades después de imputar y recortar valores extremos.")
     st.info("Los registros preparados no se exponen en la vista pública; aquí se presentan transformaciones y estadísticas agregadas.")
 
 elif seccion.startswith("4"):
@@ -414,10 +435,10 @@ elif seccion.startswith("4"):
     st.markdown("**H₀:** la actividad media es igual en Secas y Lluvias.  \n**H₁:** las medias de actividad difieren entre temporadas.")
     m1,m2,m3,m4 = st.columns(4)
     m1.metric("Estadístico t", f"{resultado.statistic:.3f}")
-    m2.metric("p-value", f"{resultado.pvalue:.4f}")
-    m3.metric("IC 95% diferencia", f"[{ic[0]:.2f}, {ic[1]:.2f}]")
-    m4.metric("Varianzas", "Welch" if not equal_var else "Iguales")
-    st.write(f"Normalidad Shapiro–Wilk: Secas p={stat_sec.pvalue:.3f}, Lluvias p={stat_lluv.pvalue:.3f}. Levene p={levene.pvalue:.3f}; se usa `equal_var={equal_var}` según Levene. Diferencia reportada = media Secas − media Lluvias.")
+    m2.metric("Valor p", f"{resultado.pvalue:.4f}")
+    m3.metric("Intervalo de confianza (95 %)", f"[{ic[0]:.2f}, {ic[1]:.2f}]")
+    m4.metric("Tratamiento de varianzas", "Prueba de Welch" if not equal_var else "Varianzas iguales")
+    st.write(f"Normalidad Shapiro–Wilk: Secas, valor p={stat_sec.pvalue:.3f}; Lluvias, valor p={stat_lluv.pvalue:.3f}. Prueba de Levene, valor p={levene.pvalue:.3f}; este resultado define cómo se comparan las varianzas. Diferencia reportada = media Secas − media Lluvias.")
     if stat_sec.pvalue < .05 or stat_lluv.pvalue < .05:
         st.caption("Shapiro–Wilk detecta evidencia contra normalidad en al menos un grupo (α=0.05); interpreta la prueba t con cautela y revisa también gráficos y tamaño muestral.")
     else:
@@ -444,9 +465,9 @@ elif seccion.startswith("4"):
     )
     normalidad_residuos = stats.shapiro(residuos)
     m1,m2,m3 = st.columns(3)
-    m1.metric("Pearson r", f"{pearson.statistic:.3f}")
+    m1.metric("Correlación de Pearson (r)", f"{pearson.statistic:.3f}")
     m2.metric("R²", f"{modelo.score(x,y):.3f}")
-    m3.metric("p-value", f"{pearson.pvalue:.4g}")
+    m3.metric("Valor p", f"{pearson.pvalue:.4g}")
     st.write(f"Recta estimada: **actividad = {modelo.intercept_:.2f} + {modelo.coef_[0]:.2f} × horas de asoleamiento**")
     direccion = "positiva" if pearson.statistic > 0 else "negativa" if pearson.statistic < 0 else "nula"
     st.write(
@@ -498,7 +519,7 @@ elif seccion.startswith("4"):
     st.markdown("<div class='callout'><b>Limitaciones:</b> correlación no implica causalidad. En un reptil ectotermo, humedad, disponibilidad de alimento, parásitos, estado reproductivo y manejo también pueden influir en la actividad. La simulación sirve para enseñar el método, no para prescribir acciones clínicas.</div>", unsafe_allow_html=True)
 
 elif seccion.startswith("5"):
-    st.header("5. Segmentación inteligente con K-Means")
+    st.header("5. Segmentación inteligente con K-medias")
     evaluacion = evaluar_clusters(datos_limpios)
     seleccionado = KMeans(n_clusters=k_seleccionado, random_state=42, n_init=20)
     X = datos_limpios[["longitud_cm", "peso_gramos"]].to_numpy()
@@ -543,7 +564,7 @@ elif seccion.startswith("5"):
         st.caption("La gráfica y la tabla muestran promedios agregados; nunca puntos ni filas individuales.")
         if ocultos_alt:
             st.caption(f"{ocultos_alt} grupo(s) de la alternativa se suprimen por tener menos de {UMBRAL_PRIVACIDAD} registros.")
-    fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta por número de clústeres", color_discrete_sequence=[VERDE_MEDIO])
+    fig = px.line(evaluacion, x="k", y="silueta", markers=True, title="Coeficiente de silueta según la cantidad de grupos", color_discrete_sequence=[VERDE_MEDIO])
     fig.add_trace(go.Scatter(x=[kopt], y=[evaluacion.loc[evaluacion.k.eq(kopt), "silueta"].iloc[0]], mode="markers", marker=dict(size=14, color=AMBAR), name="k óptimo"))
     if k_seleccionado != kopt:
         fig.add_trace(go.Scatter(
@@ -553,7 +574,7 @@ elif seccion.startswith("5"):
             name="k seleccionado",
         ))
     st.plotly_chart(estilo(fig), width="stretch")
-    st.caption("K-Means definitivo usa el k que maximiza silueta. Para este caso didáctico se espera recuperar tres perfiles latentes; revise la curva y el tamaño de cada segmento.")
+    st.caption("El modelo definitivo usa la cantidad de grupos que maximiza la silueta. Para este caso didáctico se espera recuperar tres perfiles; revise la curva y el tamaño de cada grupo.")
     # Ajuste final a k óptimo y recuperación explícita de centroides en unidades reales.
     k_optimo = kopt
     modelo_final = KMeans(n_clusters=k_optimo, random_state=42, n_init=20).fit(scaler.transform(X))
@@ -674,7 +695,15 @@ else:
     if st.session_state.get("acceso_profesional_demo", False):
         st.success("Acceso profesional de demostración activado.")
         st.caption("Muestra de registros ficticios; nunca cargues aquí información real o confidencial.")
-        st.dataframe(datos.head(12), width="stretch", hide_index=True)
+        muestra_demo = datos.head(12).rename(columns={
+            "ejemplar_id": "Identificador del ejemplar",
+            "temporada": "Temporada",
+            "longitud_cm": ETIQUETAS["longitud_cm"],
+            "peso_gramos": "Peso corporal (g)",
+            "horas_asoleamiento": "Horas de asoleamiento",
+            "indice_actividad": "Índice de actividad",
+        })
+        st.dataframe(muestra_demo, width="stretch", hide_index=True)
         st.caption("Código ficticio para la exposición: UMA-DEMO-2026. No es una contraseña real.")
         if st.button("Cerrar vista profesional"):
             st.session_state["acceso_profesional_demo"] = False
