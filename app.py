@@ -542,6 +542,13 @@ elif seccion.startswith("5"):
     st.caption(f"Se muestran promedios de segmento solo cuando n ≥ {UMBRAL_PRIVACIDAD}; no se grafican ejemplares individuales.")
     ocultos = int((perfil.ejemplares < UMBRAL_PRIVACIDAD).sum())
     mascara_oculta = perfil.ejemplares < UMBRAL_PRIVACIDAD
+    # Las columnas numéricas deben aceptar etiquetas de supresión en pandas 3.x.
+    perfil = perfil.astype({
+        "longitud_media_cm": "object",
+        "peso_medio_g": "object",
+        "actividad_media": "object",
+        "ejemplares": "object",
+    })
     perfil.loc[mascara_oculta, ["longitud_media_cm", "peso_medio_g", "actividad_media", "Acción de manejo"]] = "Suprimido (<10)"
     perfil.loc[mascara_oculta, "segmento"] = "Grupo suprimido"
     perfil.loc[mascara_oculta, "ejemplares"] = "<10 (suprimido)"
